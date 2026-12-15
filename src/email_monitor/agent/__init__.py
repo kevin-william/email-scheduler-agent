@@ -2,9 +2,11 @@
 
 from email_monitor.agent.context import ToolContext
 from email_monitor.agent.security import PromptInjectionToolError, record_prompt_injection
+from email_monitor.agent.tools import build_find_client_tool
 
 __all__ = [
     "PromptInjectionToolError",
     "ToolContext",
+    "build_find_client_tool",
     "record_prompt_injection",
 ]

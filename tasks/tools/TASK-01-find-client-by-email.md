@@ -1,6 +1,6 @@
 # TASK-01 — Tool `find_client_by_email`
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 
