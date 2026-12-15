@@ -1,6 +1,6 @@
 # TASK-00 — Fundação das Tools (`langchain-core`, `ToolContext` e Helpers Compartilhados)
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** Ambiente `.venv` e container `exercicio01_postgres` ativos (Fase A concluída)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Iterator
+from typing import Any, Iterator
 
 from sqlalchemy import (
     CheckConstraint,
@@ -18,7 +18,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ExcludeConstraint
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -152,6 +152,35 @@ class ProcessedEmail(Base):
     processed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class SecurityEvent(Base):
+    """Forensic audit log for prompt injection attempts and blocked actions."""
+
+    __tablename__ = "security_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)
+    detection_layer: Mapped[str] = mapped_column(String(40), nullable=False)
+    rule_triggered: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    tool_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    tool_arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    attempted_target: Mapped[str] = mapped_column(String(255), nullable=False)
+    sender_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    sender_name: Mapped[str] = mapped_column(String(150), nullable=False, default="")
+    source_message_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    imap_uid: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    mailbox_folder: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    email_subject: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    email_body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    email_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    action_mode: Mapped[str] = mapped_column(String(20), nullable=False)
+    action_taken: Mapped[str] = mapped_column(String(80), nullable=False)
+    raw_llm_trace: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 def create_db_engine(database_url: str) -> Engine:

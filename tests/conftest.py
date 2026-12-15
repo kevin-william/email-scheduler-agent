@@ -49,8 +49,8 @@ def clean_tables(db_engine) -> None:
     with db_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE client_appointments, processed_emails, appointments, clients "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE security_events, client_appointments, processed_emails, "
+                "appointments, clients RESTART IDENTITY CASCADE"
             )
         )
 

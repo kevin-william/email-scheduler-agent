@@ -47,6 +47,12 @@ def get_client(session: Session, client_id: int, *, include_appointments: bool =
     return client
 
 
+def get_client_by_email(session: Session, email: str) -> Client | None:
+    """Fetch a client by normalized email, returning None if not registered."""
+    normalized = normalize_email(email)
+    return session.scalar(select(Client).where(Client.email == normalized))
+
+
 def list_clients(
     session: Session,
     *,
