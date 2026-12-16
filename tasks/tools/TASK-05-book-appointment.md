@@ -1,7 +1,7 @@
 # TASK-05 — Tool `book_appointment` (via API HTTP)
 
 - **Status:** Pendente
-- **Pré-requisitos:** [TASK-00](./TASK-00-fundacao.md) .. [TASK-03](./TASK-03-check-availability.md)
+- **Pré-requisitos:** [TASK-00](./TASK-00-fundacao.md) .. [TASK-03](./TASK-03-list-available-appointment-slots.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 
 ---

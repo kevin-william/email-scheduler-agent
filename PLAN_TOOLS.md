@@ -73,7 +73,7 @@ Sempre que uma tentativa de *prompt injection* (ou acesso cruzado entre clientes
 |---|---|---|
 | `find_client_by_email` | `GET /clients?email=...` | Bloqueia com `PromptInjectionToolError` se `email != ctx.sender_email` |
 | `register_client` | `POST /clients` (fallback `GET /clients?email=...` em `409`) | Fixa `email = ctx.sender_email`; em `dry_run` não chama `POST` |
-| `check_availability` | `GET /appointments/availability?date=YYYY-MM-DD` | Rejeita datas passadas ou formato inválido |
+| `list_available_appointment_slots` | `GET /appointments/availability?date=YYYY-MM-DD` | Rejeita datas passadas ou formato inválido |
 | `list_my_appointments` | `GET /appointments?client_id=...` | Resolve `client_id` via `ctx.sender_email` |
 | `book_appointment` | `POST /appointments` | Valida ownership do `client_id`; em `dry_run` valida via `/availability` sem `POST`; traduz `409` em `ToolException` com slots livres |
 | `reschedule_appointment` | `GET /appointments/{id}` + `PATCH /appointments/{id}` | Verifica ownership antes; preserva horário antigo em `409`; em `dry_run` valida sem `PATCH` |

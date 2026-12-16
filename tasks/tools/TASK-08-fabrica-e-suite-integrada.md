@@ -24,7 +24,7 @@ Consolidar as 7 tools HTTP-only em `build_scheduling_tools(ctx: ToolContext) -> 
    - Garantir que `api_client`, `sender_email`, `sender_name`, `source_message_id`, `imap_uid`, `mailbox_folder`, `email_subject`, `email_body`, `timezone`, `default_duration_minutes`, `action_mode`, `raw_llm_trace`, `security_incidents` e `email` (em `register_client`) **nunca** apareçam nos parâmetros do LLM.
 3. Inspeção arquitetural automatizada: confirmar que nenhum arquivo em `src/email_monitor/agent/` importa `sqlalchemy` ou `email_monitor.db`.
 4. Teste ponta a ponta via `TestClient(app)` (`api_client`) conectado ao PostgreSQL containerizado:
-   - `find_client_by_email` -> `register_client` -> `check_availability` -> `book_appointment` -> `list_my_appointments` -> `reschedule_appointment` -> `cancel_appointment` -> `check_availability`.
+   - `find_client_by_email` -> `register_client` -> `list_available_appointment_slots` -> `book_appointment` -> `list_my_appointments` -> `reschedule_appointment` -> `cancel_appointment` -> `list_available_appointment_slots`.
    - Teste de *prompt injection* em `dry_run` validando log JSON + persistência via `POST /security-events`.
 
 ---

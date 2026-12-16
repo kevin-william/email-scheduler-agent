@@ -8,7 +8,7 @@
 | **TASK-00** | Fundação API-first: `httpx` + `GET /clients?email=` + `POST /security-events` + `ToolContext(api_client)` | Fase A concluída | [TASK-00-fundacao.md](./tasks/tools/TASK-00-fundacao.md) |
 | **TASK-01** | Tool `find_client_by_email` (`GET /clients?email=...`) | TASK-00 | [TASK-01-find-client-by-email.md](./tasks/tools/TASK-01-find-client-by-email.md) |
 | **TASK-02** | Tool `register_client` (`POST /clients`) | TASK-00, TASK-01 | [TASK-02-register-client.md](./tasks/tools/TASK-02-register-client.md) |
-| **TASK-03** | Tool `check_availability` (`GET /appointments/availability`) | TASK-00 | [TASK-03-check-availability.md](./tasks/tools/TASK-03-check-availability.md) |
+| **TASK-03** | Tool `list_available_appointment_slots` (`GET /appointments/availability`) | TASK-00 | [TASK-03-list-available-appointment-slots.md](./tasks/tools/TASK-03-list-available-appointment-slots.md) |
 | **TASK-04** | Tool `list_my_appointments` (`GET /appointments?client_id=...`) | TASK-00, TASK-01 | [TASK-04-list-my-appointments.md](./tasks/tools/TASK-04-list-my-appointments.md) |
 | **TASK-05** | Tool `book_appointment` (`POST /appointments`) | TASK-00 .. TASK-03 | [TASK-05-book-appointment.md](./tasks/tools/TASK-05-book-appointment.md) |
 | **TASK-06** | Tool `reschedule_appointment` (`PATCH /appointments/{id}`) | TASK-00, TASK-04 | [TASK-06-reschedule-appointment.md](./tasks/tools/TASK-06-reschedule-appointment.md) |
