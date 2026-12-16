@@ -16,6 +16,7 @@ from email_monitor.agent import (
     ToolContext,
     build_find_client_tool,
     build_list_available_slots_tool,
+    build_list_my_appointments_tool,
     build_register_client_tool,
 )
 from email_monitor.agent.tools import (
@@ -325,3 +326,81 @@ def test_list_available_appointment_slots_past_date_and_invalid_format_raise(
 
     with pytest.raises(ToolException):
         tool.invoke({"target_date": "21/12/2026"})
+
+
+def test_list_my_appointments_isolates_sender_via_api(api_client: TestClient) -> None:
+    c1 = api_client.post("/clients", json={"name": "Alice", "email": "alice@example.com"}).json()
+    c2 = api_client.post("/clients", json={"name": "Bob", "email": "bob@example.com"}).json()
+
+    a1 = api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta Alice",
+            "reason": "Retorno",
+            "start_time": "2026-12-21T09:00:00-03:00",
+            "client_ids": [c1["id"]],
+        },
+    ).json()
+    api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta Bob",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "client_ids": [c2["id"]],
+        },
+    )
+
+    ctx = ToolContext(api_client=api_client, sender_email="alice@example.com")
+    tool = build_list_my_appointments_tool(ctx)
+
+    schema = convert_to_openai_tool(tool)
+    assert list(schema["function"]["parameters"]["properties"].keys()) == ["include_cancelled"]
+
+    result = json.loads(tool.invoke({}))
+    assert result["client_found"] is True
+    assert result["client_id"] == c1["id"]
+    assert result["count"] == 1
+    assert result["appointments"][0]["appointment_id"] == a1["id"]
+    assert result["appointments"][0]["title"] == "Consulta Alice"
+
+
+def test_list_my_appointments_filters_cancelled_by_default(api_client: TestClient) -> None:
+    c1 = api_client.post("/clients", json={"name": "Alice", "email": "alice@example.com"}).json()
+    active = api_client.post(
+        "/appointments",
+        json={
+            "title": "Ativa",
+            "start_time": "2026-12-21T09:00:00-03:00",
+            "client_ids": [c1["id"]],
+        },
+    ).json()
+    cancelled = api_client.post(
+        "/appointments",
+        json={
+            "title": "Cancelada",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "client_ids": [c1["id"]],
+        },
+    ).json()
+    api_client.delete(f"/appointments/{cancelled['id']}")
+
+    ctx = ToolContext(api_client=api_client, sender_email="alice@example.com")
+    tool = build_list_my_appointments_tool(ctx)
+
+    default_res = json.loads(tool.invoke({}))
+    assert default_res["count"] == 1
+    assert default_res["appointments"][0]["appointment_id"] == active["id"]
+
+    with_cancelled = json.loads(tool.invoke({"include_cancelled": True}))
+    assert with_cancelled["count"] == 2
+    statuses = {item["status"] for item in with_cancelled["appointments"]}
+    assert statuses == {"scheduled", "cancelled"}
+
+
+def test_list_my_appointments_unknown_sender_returns_empty(api_client: TestClient) -> None:
+    ctx = ToolContext(api_client=api_client, sender_email="desconhecido@example.com")
+    tool = build_list_my_appointments_tool(ctx)
+
+    result = json.loads(tool.invoke({}))
+    assert result["client_found"] is False
+    assert result["appointments"] == []

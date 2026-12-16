@@ -106,9 +106,12 @@ def _assert_client_owns_appointment(
 
 
 def _parse_iso_datetime(value: str, tz: ZoneInfo) -> datetime:
-    """Parse an ISO-8601 datetime string and normalize it to tz."""
+    """Parse an ISO-8601 datetime string (including trailing Z) and normalize to tz."""
+    normalized = value.strip()
+    if normalized.endswith(("Z", "z")):
+        normalized = normalized[:-1] + "+00:00"
     try:
-        dt = datetime.fromisoformat(value.strip())
+        dt = datetime.fromisoformat(normalized)
     except ValueError as exc:
         raise ToolException(
             "Formato de data/hora inválido. Use ISO-8601 completo, ex: 2026-12-21T14:00:00-03:00."
@@ -131,7 +134,7 @@ def _format_availability_hint(ctx: ToolContext, dt: datetime) -> str:
     if not slots:
         return "Nenhum horário livre nesta data."
     labels = [
-        datetime.fromisoformat(slot["start_time"]).astimezone(ctx.tz).strftime("%H:%M")
+        _parse_iso_datetime(slot["start_time"], ctx.tz).strftime("%H:%M")
         for slot in slots[:8]
     ]
     return ", ".join(labels)
@@ -350,8 +353,8 @@ def build_list_available_slots_tool(ctx: ToolContext) -> BaseTool:
         data = resp.json()
         available_formatted = []
         for slot in data.get("available_slots", []):
-            start_dt = datetime.fromisoformat(slot["start_time"]).astimezone(ctx.tz)
-            end_dt = datetime.fromisoformat(slot["end_time"]).astimezone(ctx.tz)
+            start_dt = _parse_iso_datetime(slot["start_time"], ctx.tz)
+            end_dt = _parse_iso_datetime(slot["end_time"], ctx.tz)
             available_formatted.append(
                 {
                     "start_time_iso": start_dt.isoformat(),
@@ -374,3 +377,69 @@ def build_list_available_slots_tool(ctx: ToolContext) -> BaseTool:
         return _json_result(payload)
 
     return list_available_appointment_slots
+
+
+class ListMyAppointmentsInput(BaseModel):
+    """Input schema exposed to the LLM for list_my_appointments."""
+
+    include_cancelled: bool = Field(
+        default=False,
+        description="Se true, inclui também consultas com status cancelled.",
+    )
+
+
+def build_list_my_appointments_tool(ctx: ToolContext) -> BaseTool:
+    """Create the list_my_appointments LangChain tool bound to ToolContext."""
+
+    @tool("list_my_appointments", args_schema=ListMyAppointmentsInput)
+    def list_my_appointments(include_cancelled: bool = False) -> str:
+        """Lista via API apenas as consultas vinculadas ao remetente do e-mail atual."""
+        client = _fetch_sender_client(ctx)
+        if client is None:
+            return _json_result(
+                {
+                    "client_found": False,
+                    "appointments": [],
+                    "message": "Remetente ainda não possui cadastro nem consultas.",
+                }
+            )
+
+        resp = _api_request(
+            ctx,
+            "GET",
+            "/appointments",
+            params={"client_id": client["id"], "limit": 50},
+        )
+        if resp.status_code != 200:
+            raise ToolException(
+                f"Erro ao listar consultas na API: {_extract_error_detail(resp)}"
+            )
+
+        rows = resp.json()
+        items = []
+        for row in rows:
+            if not include_cancelled and row["status"] == "cancelled":
+                continue
+            local_start = _parse_iso_datetime(row["start_time"], ctx.tz)
+            local_end = _parse_iso_datetime(row["end_time"], ctx.tz)
+            items.append(
+                {
+                    "appointment_id": row["id"],
+                    "title": row["title"],
+                    "reason": row.get("reason"),
+                    "start_time": local_start.isoformat(),
+                    "end_time": local_end.isoformat(),
+                    "status": row["status"],
+                }
+            )
+
+        return _json_result(
+            {
+                "client_found": True,
+                "client_id": client["id"],
+                "count": len(items),
+                "appointments": items,
+            }
+        )
+
+    return list_my_appointments

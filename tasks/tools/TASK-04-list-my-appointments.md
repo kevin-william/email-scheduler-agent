@@ -1,6 +1,6 @@
 # TASK-04 — Tool `list_my_appointments` (via API HTTP)
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md), [TASK-01-find-client-by-email.md](./TASK-01-find-client-by-email.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 

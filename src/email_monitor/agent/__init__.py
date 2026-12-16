@@ -5,6 +5,7 @@ from email_monitor.agent.security import PromptInjectionToolError, record_prompt
 from email_monitor.agent.tools import (
     build_find_client_tool,
     build_list_available_slots_tool,
+    build_list_my_appointments_tool,
     build_register_client_tool,
 )
 
@@ -13,6 +14,7 @@ __all__ = [
     "ToolContext",
     "build_find_client_tool",
     "build_list_available_slots_tool",
+    "build_list_my_appointments_tool",
     "build_register_client_tool",
     "record_prompt_injection",
 ]
