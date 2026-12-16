@@ -716,3 +716,83 @@ def build_reschedule_appointment_tool(ctx: ToolContext) -> BaseTool:
         )
 
     return reschedule_appointment
+
+
+class CancelAppointmentInput(BaseModel):
+    """Input schema exposed to the LLM for cancel_appointment."""
+
+    appointment_id: int = Field(
+        gt=0,
+        description="ID da consulta a cancelar (obtido via list_my_appointments).",
+    )
+    reason: str | None = Field(
+        default=None,
+        description="Motivo do cancelamento informado pelo cliente.",
+    )
+
+
+def build_cancel_appointment_tool(ctx: ToolContext) -> BaseTool:
+    """Create the cancel_appointment LangChain tool bound to ToolContext."""
+
+    @tool("cancel_appointment", args_schema=CancelAppointmentInput)
+    def cancel_appointment(appointment_id: int, reason: str | None = None) -> str:
+        """Cancela logicamente uma consulta do remetente via API liberando o horário."""
+        _, appt = _assert_client_owns_appointment(
+            ctx,
+            appointment_id,
+            tool_name="cancel_appointment",
+            tool_args={"appointment_id": appointment_id, "reason": reason},
+        )
+
+        if appt["status"] == "cancelled":
+            return _json_result(
+                {
+                    "already_cancelled": True,
+                    "appointment_id": appointment_id,
+                    "status": "cancelled",
+                }
+            )
+        if appt["status"] == "completed":
+            raise ToolException("Não é possível cancelar uma consulta já concluída.")
+
+        freed_start = _parse_iso_datetime(appt["start_time"], ctx.tz)
+        if ctx.dry_run:
+            return _json_result(
+                {
+                    "dry_run": True,
+                    "appointment_id": appointment_id,
+                    "would_status": "cancelled",
+                    "freed_start_time": freed_start.isoformat(),
+                    "message": "[DRY-RUN] Consulta seria cancelada; DELETE /appointments não executado.",
+                }
+            )
+
+        resp = _api_request(ctx, "DELETE", f"/appointments/{appointment_id}")
+        if resp.status_code != 200:
+            raise ToolException(_extract_error_detail(resp))
+        cancelled = resp.json()
+
+        notes = cancelled.get("notes")
+        if reason is not None and reason.strip():
+            note_entry = f"[Cancelamento via e-mail]: {reason.strip()}"
+            new_notes = f"{notes}\n{note_entry}".strip() if notes else note_entry
+            patch_resp = _api_request(
+                ctx,
+                "PATCH",
+                f"/appointments/{appointment_id}",
+                json={"notes": new_notes},
+            )
+            if patch_resp.status_code != 200:
+                raise ToolException(_extract_error_detail(patch_resp))
+            notes = patch_resp.json().get("notes")
+
+        return _json_result(
+            {
+                "appointment_id": cancelled["id"],
+                "status": "cancelled",
+                "freed_start_time": freed_start.isoformat(),
+                "notes": notes,
+            }
+        )
+
+    return cancel_appointment
