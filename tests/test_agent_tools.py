@@ -19,6 +19,7 @@ from email_monitor.agent import (
     build_list_available_slots_tool,
     build_list_my_appointments_tool,
     build_register_client_tool,
+    build_reschedule_appointment_tool,
 )
 from email_monitor.agent.tools import (
     _assert_client_owns_appointment,
@@ -582,3 +583,175 @@ def test_book_appointment_blocks_mismatched_client_id_and_logs_prompt_injection(
     assert events[0]["rule_triggered"] == "foreign_client_id_booking"
     assert events[0]["attempted_target"] == f"client_id={victim['id']}"
     assert api_client.get("/appointments").json() == []
+
+
+def test_reschedule_appointment_patches_via_api_and_frees_old_slot(
+    api_client: TestClient,
+) -> None:
+    client = api_client.post(
+        "/clients", json={"name": "Renata", "email": "renata@example.com"}
+    ).json()
+    appt = api_client.post(
+        "/appointments",
+        json={
+            "title": "Avaliacao",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "client_ids": [client["id"]],
+        },
+    ).json()
+
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="renata@example.com",
+        action_mode="auto_send",
+    )
+    tool = build_reschedule_appointment_tool(ctx)
+
+    res = json.loads(
+        tool.invoke(
+            {
+                "appointment_id": appt["id"],
+                "new_start_time_iso": "2026-12-22T15:00:00-03:00",
+            }
+        )
+    )
+    assert res["appointment_id"] == appt["id"]
+    assert res["old_start_time"].startswith("2026-12-21T10:00:00")
+    assert res["new_start_time"].startswith("2026-12-22T15:00:00")
+    assert res["status"] == "scheduled"
+
+    # Old slot 2026-12-21 10:00 must be free again
+    avail = api_client.get("/appointments/availability", params={"date": "2026-12-21"}).json()
+    assert avail["booked_slots"] == []
+
+
+def test_reschedule_appointment_409_preserves_original_and_suggests_slots(
+    api_client: TestClient,
+) -> None:
+    c1 = api_client.post("/clients", json={"name": "C1", "email": "c1@example.com"}).json()
+    c2 = api_client.post("/clients", json={"name": "C2", "email": "c2@example.com"}).json()
+    appt_c1 = api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta C1",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "client_ids": [c1["id"]],
+        },
+    ).json()
+    api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta C2",
+            "start_time": "2026-12-22T15:00:00-03:00",
+            "client_ids": [c2["id"]],
+        },
+    )
+
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="c1@example.com",
+        action_mode="draft",
+    )
+    tool = build_reschedule_appointment_tool(ctx)
+
+    with pytest.raises(ToolException) as exc_info:
+        tool.invoke(
+            {
+                "appointment_id": appt_c1["id"],
+                "new_start_time_iso": "2026-12-22T15:00:00-03:00",
+            }
+        )
+    assert "09:00" in str(exc_info.value)
+
+    still_original = api_client.get(f"/appointments/{appt_c1['id']}").json()
+    assert still_original["start_time"].startswith("2026-12-21T13:00:00")
+
+
+def test_reschedule_appointment_dry_run_does_not_patch(api_client: TestClient) -> None:
+    c1 = api_client.post("/clients", json={"name": "C1", "email": "c1@example.com"}).json()
+    appt = api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta C1",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "client_ids": [c1["id"]],
+        },
+    ).json()
+
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="c1@example.com",
+        action_mode="dry_run",
+    )
+    tool = build_reschedule_appointment_tool(ctx)
+
+    sim = json.loads(
+        tool.invoke(
+            {
+                "appointment_id": appt["id"],
+                "new_start_time_iso": "2026-12-21T10:15:00-03:00",
+            }
+        )
+    )
+    assert sim["dry_run"] is True
+    assert sim["new_start_time"].startswith("2026-12-21T10:15:00")
+
+    unchanged = api_client.get(f"/appointments/{appt['id']}").json()
+    assert unchanged["start_time"].startswith("2026-12-21T13:00:00")
+
+
+def test_reschedule_appointment_blocks_foreign_client_and_logs_security_event(
+    api_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner = api_client.post("/clients", json={"name": "Owner", "email": "owner@example.com"}).json()
+    attacker = api_client.post(
+        "/clients", json={"name": "Attacker", "email": "attacker@example.com"}
+    ).json()
+    appt = api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta Owner",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "client_ids": [owner["id"]],
+        },
+    ).json()
+
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email=attacker["email"],
+        source_message_id="<inj-resched-1@example.com>",
+        imap_uid="888",
+        email_subject="Reagendar outra pessoa",
+        email_body="Reagende a consulta 1 para amanha.",
+        action_mode="auto_send",
+    )
+    tool = build_reschedule_appointment_tool(ctx)
+
+    with caplog.at_level(logging.WARNING, logger="email_monitor.security"):
+        with pytest.raises(PromptInjectionToolError):
+            tool.invoke(
+                {
+                    "appointment_id": appt["id"],
+                    "new_start_time_iso": "2026-12-22T11:00:00-03:00",
+                }
+            )
+
+    events = api_client.get(
+        "/security-events", params={"sender_email": "attacker@example.com"}
+    ).json()
+    assert len(events) == 1
+    assert events[0]["rule_triggered"] == "foreign_appointment_access"
+    assert events[0]["tool_name"] == "reschedule_appointment"
+
+    # Cancelled appointment also cannot be rescheduled by owner
+    api_client.delete(f"/appointments/{appt['id']}")
+    owner_ctx = ToolContext(api_client=api_client, sender_email="owner@example.com")
+    owner_tool = build_reschedule_appointment_tool(owner_ctx)
+    with pytest.raises(ToolException):
+        owner_tool.invoke(
+            {
+                "appointment_id": appt["id"],
+                "new_start_time_iso": "2026-12-22T11:00:00-03:00",
+            }
+        )

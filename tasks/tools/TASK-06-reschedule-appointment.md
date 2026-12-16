@@ -1,6 +1,6 @@
 # TASK-06 — Tool `reschedule_appointment` (via API HTTP)
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-00](./TASK-00-fundacao.md), [TASK-04](./TASK-04-list-my-appointments.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 

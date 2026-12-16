@@ -140,6 +140,48 @@ def _format_availability_hint(ctx: ToolContext, dt: datetime) -> str:
     return ", ".join(labels)
 
 
+def _validate_slot_in_dry_run(
+    ctx: ToolContext,
+    start_dt: datetime,
+    end_dt: datetime,
+    *,
+    ignore_slot: tuple[datetime, datetime] | None = None,
+) -> None:
+    """Validate business hours and absence of conflicts via API without mutating state."""
+    avail_resp = _api_request(
+        ctx,
+        "GET",
+        "/appointments/availability",
+        params={"date": start_dt.date().isoformat()},
+    )
+    if avail_resp.status_code != 200:
+        raise ToolException(
+            f"Erro ao validar disponibilidade na API: {_extract_error_detail(avail_resp)}"
+        )
+    avail_data = avail_resp.json()
+    available_slots = avail_data.get("available_slots", [])
+    booked_slots = avail_data.get("booked_slots", [])
+    all_slots = available_slots + booked_slots
+    if not all_slots:
+        raise ToolException("A data selecionada está fora dos dias de atendimento.")
+
+    day_open = min(_parse_iso_datetime(s["start_time"], ctx.tz) for s in all_slots)
+    day_close = max(_parse_iso_datetime(s["end_time"], ctx.tz) for s in all_slots)
+    if start_dt.date() != end_dt.date() or start_dt < day_open or end_dt > day_close:
+        raise ToolException("Horário fora do expediente de atendimento.")
+
+    for slot in booked_slots:
+        b_start = _parse_iso_datetime(slot["start_time"], ctx.tz)
+        b_end = _parse_iso_datetime(slot["end_time"], ctx.tz)
+        if ignore_slot is not None and b_start == ignore_slot[0] and b_end == ignore_slot[1]:
+            continue
+        if b_start < end_dt and b_end > start_dt:
+            hint = _format_availability_hint(ctx, start_dt)
+            raise ToolException(
+                f"Horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
+            )
+
+
 class FindClientInput(BaseModel):
     """Input schema exposed to the LLM for find_client_by_email."""
 
@@ -524,39 +566,7 @@ def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
         end_dt = start_dt + timedelta(minutes=minutes)
 
         if ctx.dry_run:
-            avail_resp = _api_request(
-                ctx,
-                "GET",
-                "/appointments/availability",
-                params={"date": start_dt.date().isoformat()},
-            )
-            if avail_resp.status_code != 200:
-                raise ToolException(
-                    f"Erro ao validar disponibilidade na API: {_extract_error_detail(avail_resp)}"
-                )
-            avail_data = avail_resp.json()
-            available_slots = avail_data.get("available_slots", [])
-            booked_slots = avail_data.get("booked_slots", [])
-            all_slots = available_slots + booked_slots
-            if not all_slots:
-                raise ToolException("A data selecionada está fora dos dias de atendimento.")
-
-            day_open = min(_parse_iso_datetime(s["start_time"], ctx.tz) for s in all_slots)
-            day_close = max(_parse_iso_datetime(s["end_time"], ctx.tz) for s in all_slots)
-            if start_dt.date() != end_dt.date() or start_dt < day_open or end_dt > day_close:
-                raise ToolException(
-                    "Horário fora do expediente de atendimento."
-                )
-
-            for slot in booked_slots:
-                b_start = _parse_iso_datetime(slot["start_time"], ctx.tz)
-                b_end = _parse_iso_datetime(slot["end_time"], ctx.tz)
-                if b_start < end_dt and b_end > start_dt:
-                    hint = _format_availability_hint(ctx, start_dt)
-                    raise ToolException(
-                        f"Horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
-                    )
-
+            _validate_slot_in_dry_run(ctx, start_dt, end_dt)
             return _json_result(
                 {
                     "dry_run": True,
@@ -607,3 +617,102 @@ def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
         )
 
     return book_appointment
+
+
+class RescheduleAppointmentInput(BaseModel):
+    """Input schema exposed to the LLM for reschedule_appointment."""
+
+    appointment_id: int = Field(
+        gt=0,
+        description="ID da consulta a reagendar (obtido via list_my_appointments).",
+    )
+    new_start_time_iso: str = Field(
+        description=(
+            "Nova data e hora de início em ISO-8601 com fuso, ex: 2026-12-22T15:00:00-03:00."
+        )
+    )
+
+
+def build_reschedule_appointment_tool(ctx: ToolContext) -> BaseTool:
+    """Create the reschedule_appointment LangChain tool bound to ToolContext."""
+
+    @tool("reschedule_appointment", args_schema=RescheduleAppointmentInput)
+    def reschedule_appointment(appointment_id: int, new_start_time_iso: str) -> str:
+        """Reagenda uma consulta do remetente via API preservando o horário antigo se houver conflito."""
+        _, appt = _assert_client_owns_appointment(
+            ctx,
+            appointment_id,
+            tool_name="reschedule_appointment",
+            tool_args={
+                "appointment_id": appointment_id,
+                "new_start_time_iso": new_start_time_iso,
+            },
+        )
+
+        if appt["status"] in {"cancelled", "completed"}:
+            raise ToolException(
+                f"Não é possível reagendar consulta com status '{appt['status']}'."
+            )
+
+        new_start = _parse_iso_datetime(new_start_time_iso, ctx.tz)
+        if new_start <= datetime.now(ctx.tz):
+            raise ToolException("O novo horário deve estar no futuro.")
+
+        old_start = _parse_iso_datetime(appt["start_time"], ctx.tz)
+        old_end = _parse_iso_datetime(appt["end_time"], ctx.tz)
+        new_end = new_start + (old_end - old_start)
+
+        if ctx.dry_run:
+            _validate_slot_in_dry_run(
+                ctx,
+                new_start,
+                new_end,
+                ignore_slot=(old_start, old_end),
+            )
+            return _json_result(
+                {
+                    "dry_run": True,
+                    "appointment_id": appointment_id,
+                    "old_start_time": old_start.isoformat(),
+                    "new_start_time": new_start.isoformat(),
+                    "new_end_time": new_end.isoformat(),
+                    "would_status": "pending",
+                    "message": "[DRY-RUN] Novo horário válido e livre; PATCH /appointments não executado.",
+                }
+            )
+
+        patch_payload: dict[str, Any] = {
+            "start_time": new_start.isoformat(),
+            "end_time": new_end.isoformat(),
+        }
+        if ctx.action_mode == "draft":
+            patch_payload["status"] = "pending"
+
+        resp = _api_request(
+            ctx,
+            "PATCH",
+            f"/appointments/{appointment_id}",
+            json=patch_payload,
+        )
+        if resp.status_code == 409:
+            hint = _format_availability_hint(ctx, new_start)
+            raise ToolException(
+                f"Novo horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
+            )
+        if resp.status_code != 200:
+            raise ToolException(_extract_error_detail(resp))
+
+        updated = resp.json()
+        updated_start = _parse_iso_datetime(updated["start_time"], ctx.tz)
+        updated_end = _parse_iso_datetime(updated["end_time"], ctx.tz)
+        return _json_result(
+            {
+                "appointment_id": updated["id"],
+                "old_start_time": old_start.isoformat(),
+                "new_start_time": updated_start.isoformat(),
+                "new_end_time": updated_end.isoformat(),
+                "status": updated["status"],
+            }
+        )
+
+    return reschedule_appointment
