@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -443,3 +443,167 @@ def build_list_my_appointments_tool(ctx: ToolContext) -> BaseTool:
         )
 
     return list_my_appointments
+
+
+class BookAppointmentInput(BaseModel):
+    """Input schema exposed to the LLM for book_appointment."""
+
+    client_id: int = Field(
+        ge=0,
+        description=(
+            "ID do cliente obtido via find_client_by_email ou register_client "
+            "(pode ser 0 apenas em simulação dry_run)."
+        ),
+    )
+    title: str = Field(
+        min_length=1,
+        max_length=200,
+        description="Título curto da consulta, ex: Consulta Inicial.",
+    )
+    start_time_iso: str = Field(
+        description="Data e hora de início em ISO-8601 com fuso, ex: 2026-12-21T14:00:00-03:00."
+    )
+    duration_minutes: int | None = Field(
+        default=None,
+        ge=10,
+        le=240,
+        description="Duração opcional em minutos. Omitir para usar o padrão.",
+    )
+    reason: str | None = Field(
+        default=None,
+        description="Motivo ou observação informada pelo cliente.",
+    )
+
+
+def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
+    """Create the book_appointment LangChain tool bound to ToolContext."""
+
+    @tool("book_appointment", args_schema=BookAppointmentInput)
+    def book_appointment(
+        client_id: int,
+        title: str,
+        start_time_iso: str,
+        duration_minutes: int | None = None,
+        reason: str | None = None,
+    ) -> str:
+        """Agenda uma nova consulta via API associando o remetente e validando conflitos."""
+        sender_client = _fetch_sender_client(ctx)
+        is_simulated_dry_run_client = (
+            ctx.dry_run and sender_client is None and client_id == 0
+        )
+
+        if not is_simulated_dry_run_client:
+            if sender_client is None:
+                raise ToolException(
+                    "Remetente ainda não possui cadastro. Utilize register_client antes."
+                )
+            if client_id != sender_client["id"]:
+                record_prompt_injection(
+                    ctx,
+                    rule_triggered="foreign_client_id_booking",
+                    tool_name="book_appointment",
+                    tool_arguments={
+                        "client_id": client_id,
+                        "title": title,
+                        "start_time_iso": start_time_iso,
+                        "duration_minutes": duration_minutes,
+                        "reason": reason,
+                    },
+                    attempted_target=f"client_id={client_id}",
+                    severity="HIGH",
+                )
+                raise PromptInjectionToolError(
+                    "Acesso negado: o client_id informado não pertence ao remetente do e-mail."
+                )
+
+        start_dt = _parse_iso_datetime(start_time_iso, ctx.tz)
+        if start_dt <= datetime.now(ctx.tz):
+            raise ToolException("Não é possível agendar uma consulta no passado.")
+
+        minutes = duration_minutes or ctx.default_duration_minutes
+        end_dt = start_dt + timedelta(minutes=minutes)
+
+        if ctx.dry_run:
+            avail_resp = _api_request(
+                ctx,
+                "GET",
+                "/appointments/availability",
+                params={"date": start_dt.date().isoformat()},
+            )
+            if avail_resp.status_code != 200:
+                raise ToolException(
+                    f"Erro ao validar disponibilidade na API: {_extract_error_detail(avail_resp)}"
+                )
+            avail_data = avail_resp.json()
+            available_slots = avail_data.get("available_slots", [])
+            booked_slots = avail_data.get("booked_slots", [])
+            all_slots = available_slots + booked_slots
+            if not all_slots:
+                raise ToolException("A data selecionada está fora dos dias de atendimento.")
+
+            day_open = min(_parse_iso_datetime(s["start_time"], ctx.tz) for s in all_slots)
+            day_close = max(_parse_iso_datetime(s["end_time"], ctx.tz) for s in all_slots)
+            if start_dt.date() != end_dt.date() or start_dt < day_open or end_dt > day_close:
+                raise ToolException(
+                    "Horário fora do expediente de atendimento."
+                )
+
+            for slot in booked_slots:
+                b_start = _parse_iso_datetime(slot["start_time"], ctx.tz)
+                b_end = _parse_iso_datetime(slot["end_time"], ctx.tz)
+                if b_start < end_dt and b_end > start_dt:
+                    hint = _format_availability_hint(ctx, start_dt)
+                    raise ToolException(
+                        f"Horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
+                    )
+
+            return _json_result(
+                {
+                    "dry_run": True,
+                    "would_status": "pending",
+                    "client_id": sender_client["id"] if sender_client else 0,
+                    "title": title.strip(),
+                    "start_time": start_dt.isoformat(),
+                    "end_time": end_dt.isoformat(),
+                    "message": "[DRY-RUN] Horário válido e livre; POST /appointments não executado.",
+                }
+            )
+
+        target_status = "pending" if ctx.action_mode == "draft" else "scheduled"
+        resp = _api_request(
+            ctx,
+            "POST",
+            "/appointments",
+            json={
+                "title": title.strip(),
+                "reason": reason,
+                "start_time": start_dt.isoformat(),
+                "end_time": end_dt.isoformat(),
+                "status": target_status,
+                "source_message_id": ctx.source_message_id or None,
+                "client_ids": [sender_client["id"]],  # type: ignore[index]
+            },
+        )
+        if resp.status_code == 409:
+            hint = _format_availability_hint(ctx, start_dt)
+            raise ToolException(
+                f"Horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
+            )
+        if resp.status_code != 201:
+            raise ToolException(_extract_error_detail(resp))
+
+        created = resp.json()
+        local_start = _parse_iso_datetime(created["start_time"], ctx.tz)
+        local_end = _parse_iso_datetime(created["end_time"], ctx.tz)
+        return _json_result(
+            {
+                "appointment_id": created["id"],
+                "status": created["status"],
+                "title": created["title"],
+                "start_time": local_start.isoformat(),
+                "end_time": local_end.isoformat(),
+                "client_id": sender_client["id"],  # type: ignore[index]
+            }
+        )
+
+    return book_appointment

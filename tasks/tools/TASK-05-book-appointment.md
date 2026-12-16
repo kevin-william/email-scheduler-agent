@@ -1,6 +1,6 @@
 # TASK-05 — Tool `book_appointment` (via API HTTP)
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-00](./TASK-00-fundacao.md) .. [TASK-03](./TASK-03-list-available-appointment-slots.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 
@@ -22,7 +22,7 @@ Agendar uma nova consulta através da **API FastAPI** (`POST /appointments`) ass
 ### Schema Visível ao LLM (`BookAppointmentInput(BaseModel)`)
 | Campo | Tipo | Obrigatório | Descrição para o LLM |
 |---|---|---|---|
-| `client_id` | `int` | Sim (`gt=0`) | `"ID do cliente obtido via find_client_by_email ou register_client."` |
+| `client_id` | `int` | Sim (`ge=0`) | `"ID do cliente obtido via find_client_by_email ou register_client (0 permitido apenas em simulação dry_run)."` |
 | `title` | `str` | Sim (`min_length=1`, `max_length=200`) | `"Título curto da consulta, ex: Consulta Inicial."` |
 | `start_time_iso` | `str` | Sim | `"Data e hora de início em ISO-8601 com fuso, ex: 2026-12-21T14:00:00-03:00."` |
 | `duration_minutes` | `int \| None` | Não (`ge=10`, `le=240`) | `"Duração opcional em minutos. Omitir para usar o padrão."` |
