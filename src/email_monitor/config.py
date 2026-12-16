@@ -44,9 +44,11 @@ class Settings(BaseSettings):
     appointment_duration_minutes: int = Field(default=30, ge=10, le=240)
     work_days: str = "0,1,2,3,4"
 
-    # API server
+    # API server & client
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    api_base_url: str = "http://127.0.0.1:8000"
+    api_timeout_seconds: float = Field(default=15.0, ge=1.0)
 
     @field_validator("timezone")
     @classmethod

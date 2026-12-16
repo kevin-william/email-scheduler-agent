@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -127,3 +127,31 @@ class AvailabilityRead(BaseModel):
     slot_duration_minutes: int
     available_slots: list[TimeSlotRead]
     booked_slots: list[TimeSlotRead]
+
+
+class SecurityEventCreate(BaseModel):
+    event_type: str = Field(min_length=1, max_length=64)
+    severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"] = "HIGH"
+    detection_layer: str = Field(min_length=1, max_length=40)
+    rule_triggered: str = Field(min_length=1, max_length=80)
+    tool_name: str = Field(min_length=1, max_length=80)
+    tool_arguments: dict[str, Any] = Field(default_factory=dict)
+    attempted_target: str = Field(min_length=1, max_length=255)
+    sender_email: str = Field(min_length=1, max_length=255)
+    sender_name: str = Field(default="", max_length=150)
+    source_message_id: str = Field(default="", max_length=255)
+    imap_uid: str = Field(default="", max_length=64)
+    mailbox_folder: str = Field(default="", max_length=120)
+    email_subject: str = Field(default="", max_length=500)
+    email_body: str = ""
+    email_sha256: str = Field(min_length=64, max_length=64)
+    action_mode: Literal["dry_run", "draft", "auto_send"] = "draft"
+    action_taken: str = Field(min_length=1, max_length=80)
+    raw_llm_trace: str | None = None
+
+
+class SecurityEventRead(SecurityEventCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime

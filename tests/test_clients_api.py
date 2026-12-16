@@ -34,10 +34,19 @@ def test_client_full_crud_lifecycle(api_client: TestClient) -> None:
     )
     assert dup_resp.status_code == 409
 
-    # List & search
+    # List & search (partial q + exact email filter)
     list_resp = api_client.get("/clients", params={"q": "ana"})
     assert list_resp.status_code == 200
     assert len(list_resp.json()) == 1
+
+    exact_resp = api_client.get("/clients", params={"email": "  ANA@Example.com "})
+    assert exact_resp.status_code == 200
+    assert len(exact_resp.json()) == 1
+    assert exact_resp.json()[0]["id"] == client_id
+
+    not_found_exact = api_client.get("/clients", params={"email": "other@example.com"})
+    assert not_found_exact.status_code == 200
+    assert not_found_exact.json() == []
 
     # Get detail
     detail_resp = api_client.get(f"/clients/{client_id}")

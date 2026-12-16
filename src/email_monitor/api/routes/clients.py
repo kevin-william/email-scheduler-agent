@@ -31,10 +31,14 @@ def create_client_endpoint(
 @router.get("", response_model=list[ClientRead])
 def list_clients_endpoint(
     q: str | None = Query(default=None, description="Filtro por nome ou e-mail"),
+    email: str | None = Query(default=None, description="Filtro exato por e-mail"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[ClientRead]:
+    if email is not None and email.strip():
+        found = client_service.get_client_by_email(db, email)
+        return [ClientRead.model_validate(found)] if found is not None else []
     rows = client_service.list_clients(db, query=q, limit=limit, offset=offset)
     return [ClientRead.model_validate(row) for row in rows]
 
