@@ -15,6 +15,7 @@ from email_monitor.agent import (
     PromptInjectionToolError,
     ToolContext,
     build_find_client_tool,
+    build_list_available_slots_tool,
     build_register_client_tool,
 )
 from email_monitor.agent.tools import (
@@ -259,3 +260,68 @@ def test_register_client_empty_name_without_sender_name_raises(api_client: TestC
 
     with pytest.raises(ToolException):
         tool.invoke({"name": "   "})
+
+
+def test_list_available_appointment_slots_calls_api_and_excludes_booked_slots(
+    api_client: TestClient,
+) -> None:
+    client = api_client.post(
+        "/clients", json={"name": "Cliente 1", "email": "c1@example.com"}
+    ).json()
+    api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta 10h",
+            "start_time": "2026-12-21T10:00:00-03:00",
+            "status": "pending",
+            "client_ids": [client["id"]],
+        },
+    )
+    cancelled = api_client.post(
+        "/appointments",
+        json={
+            "title": "Consulta 11h Cancelada",
+            "start_time": "2026-12-21T11:00:00-03:00",
+            "client_ids": [client["id"]],
+        },
+    ).json()
+    api_client.delete(f"/appointments/{cancelled['id']}")
+
+    ctx = ToolContext(api_client=api_client, sender_email="c1@example.com")
+    tool = build_list_available_slots_tool(ctx)
+    assert tool.name == "list_available_appointment_slots"
+
+    schema = convert_to_openai_tool(tool)
+    assert list(schema["function"]["parameters"]["properties"].keys()) == ["target_date"]
+
+    result = json.loads(tool.invoke({"target_date": "2026-12-21"}))
+    labels = [s["label"] for s in result["available_slots"]]
+    assert result["booked_count"] == 1
+    assert "10:00 - 10:30" not in labels
+    assert "10:30 - 11:00" in labels
+    assert "11:00 - 11:30" in labels
+
+
+def test_list_available_appointment_slots_weekend_returns_empty_available_slots(
+    api_client: TestClient,
+) -> None:
+    ctx = ToolContext(api_client=api_client, sender_email="c1@example.com")
+    tool = build_list_available_slots_tool(ctx)
+
+    # 2026-12-20 is Sunday
+    result = json.loads(tool.invoke({"target_date": "2026-12-20"}))
+    assert result["available_slots"] == []
+    assert "sem expediente" in result["message"]
+
+
+def test_list_available_appointment_slots_past_date_and_invalid_format_raise(
+    api_client: TestClient,
+) -> None:
+    ctx = ToolContext(api_client=api_client, sender_email="c1@example.com")
+    tool = build_list_available_slots_tool(ctx)
+
+    with pytest.raises(ToolException):
+        tool.invoke({"target_date": "2020-01-01"})
+
+    with pytest.raises(ToolException):
+        tool.invoke({"target_date": "21/12/2026"})

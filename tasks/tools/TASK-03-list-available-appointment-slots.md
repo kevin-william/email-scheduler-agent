@@ -1,6 +1,6 @@
 # TASK-03 — Tool `list_available_appointment_slots` (via API HTTP)
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 

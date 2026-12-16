@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -304,3 +304,73 @@ def build_register_client_tool(ctx: ToolContext) -> BaseTool:
         )
 
     return register_client
+
+
+class ListAvailableSlotsInput(BaseModel):
+    """Input schema exposed to the LLM for list_available_appointment_slots."""
+
+    target_date: str = Field(
+        description=(
+            "Data desejada para consultar horários de consulta no formato YYYY-MM-DD (ex: 2026-12-21)."
+        )
+    )
+
+
+def build_list_available_slots_tool(ctx: ToolContext) -> BaseTool:
+    """Create the list_available_appointment_slots LangChain tool bound to ToolContext."""
+
+    @tool("list_available_appointment_slots", args_schema=ListAvailableSlotsInput)
+    def list_available_appointment_slots(target_date: str) -> str:
+        """Lista via API os horários disponíveis e ocupados para consultas em uma data YYYY-MM-DD."""
+        try:
+            parsed_date = date.fromisoformat(target_date.strip())
+        except ValueError as exc:
+            raise ToolException(
+                "Data inválida. Informe exatamente no formato YYYY-MM-DD, ex: 2026-12-21."
+            ) from exc
+
+        today = datetime.now(ctx.tz).date()
+        if parsed_date < today:
+            raise ToolException(
+                f"A data {parsed_date.isoformat()} já passou. "
+                f"Informe uma data igual ou posterior a {today.isoformat()}."
+            )
+
+        resp = _api_request(
+            ctx,
+            "GET",
+            "/appointments/availability",
+            params={"date": parsed_date.isoformat()},
+        )
+        if resp.status_code != 200:
+            raise ToolException(
+                f"Erro ao consultar horários disponíveis na API: {_extract_error_detail(resp)}"
+            )
+
+        data = resp.json()
+        available_formatted = []
+        for slot in data.get("available_slots", []):
+            start_dt = datetime.fromisoformat(slot["start_time"]).astimezone(ctx.tz)
+            end_dt = datetime.fromisoformat(slot["end_time"]).astimezone(ctx.tz)
+            available_formatted.append(
+                {
+                    "start_time_iso": start_dt.isoformat(),
+                    "label": f"{start_dt.strftime('%H:%M')} - {end_dt.strftime('%H:%M')}",
+                }
+            )
+
+        booked_slots = data.get("booked_slots", [])
+        payload: dict[str, Any] = {
+            "date": data["date"],
+            "timezone": data["timezone"],
+            "slot_duration_minutes": data["slot_duration_minutes"],
+            "available_slots": available_formatted,
+            "booked_count": len(booked_slots),
+        }
+        if not available_formatted and not booked_slots:
+            payload["message"] = (
+                "Nenhum horário disponível nesta data (sem expediente ou agenda fechada)."
+            )
+        return _json_result(payload)
+
+    return list_available_appointment_slots
