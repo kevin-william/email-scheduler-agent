@@ -201,3 +201,106 @@ def build_find_client_tool(ctx: ToolContext) -> BaseTool:
         )
 
     return find_client_by_email
+
+
+class RegisterClientInput(BaseModel):
+    """Input schema exposed to the LLM for register_client."""
+
+    name: str = Field(
+        min_length=1,
+        max_length=150,
+        description="Nome completo do cliente.",
+    )
+    phone: str | None = Field(
+        default=None,
+        max_length=40,
+        description="Telefone ou WhatsApp se informado no e-mail.",
+    )
+    notes: str | None = Field(
+        default=None,
+        description="Observações relevantes informadas pelo cliente.",
+    )
+
+
+def build_register_client_tool(ctx: ToolContext) -> BaseTool:
+    """Create the register_client LangChain tool bound to ToolContext."""
+
+    @tool("register_client", args_schema=RegisterClientInput)
+    def register_client(
+        name: str,
+        phone: str | None = None,
+        notes: str | None = None,
+    ) -> str:
+        """Cadastra o remetente do e-mail via API quando ele ainda não existir."""
+        existing = _fetch_sender_client(ctx)
+        if existing is not None:
+            return _json_result(
+                {
+                    "created": False,
+                    "already_existed": True,
+                    "client_id": existing["id"],
+                    "name": existing["name"],
+                    "email": existing["email"],
+                }
+            )
+
+        clean_name = name.strip() or ctx.sender_name
+        if not clean_name:
+            raise ToolException(
+                "Não foi possível cadastrar o cliente sem um nome válido."
+            )
+
+        if ctx.dry_run:
+            return _json_result(
+                {
+                    "dry_run": True,
+                    "created": False,
+                    "client_id": 0,
+                    "name": clean_name,
+                    "email": ctx.sender_email,
+                    "message": "[DRY-RUN] Cliente validado; POST /clients não executado.",
+                }
+            )
+
+        resp = _api_request(
+            ctx,
+            "POST",
+            "/clients",
+            json={
+                "name": clean_name,
+                "email": ctx.sender_email,
+                "phone": phone,
+                "notes": notes,
+            },
+        )
+        if resp.status_code == 409:
+            retry_existing = _fetch_sender_client(ctx)
+            if retry_existing is not None:
+                return _json_result(
+                    {
+                        "created": False,
+                        "already_existed": True,
+                        "client_id": retry_existing["id"],
+                        "name": retry_existing["name"],
+                        "email": retry_existing["email"],
+                    }
+                )
+            raise ToolException(
+                f"Falha ao cadastrar cliente na API: {_extract_error_detail(resp)}"
+            )
+        if resp.status_code != 201:
+            raise ToolException(
+                f"Falha ao cadastrar cliente na API: {_extract_error_detail(resp)}"
+            )
+
+        created = resp.json()
+        return _json_result(
+            {
+                "created": True,
+                "client_id": created["id"],
+                "name": created["name"],
+                "email": created["email"],
+            }
+        )
+
+    return register_client

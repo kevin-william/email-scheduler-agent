@@ -11,7 +11,12 @@ from fastapi.testclient import TestClient
 from langchain_core.tools import ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from email_monitor.agent import PromptInjectionToolError, ToolContext, build_find_client_tool
+from email_monitor.agent import (
+    PromptInjectionToolError,
+    ToolContext,
+    build_find_client_tool,
+    build_register_client_tool,
+)
 from email_monitor.agent.tools import (
     _assert_client_owns_appointment,
     _parse_iso_datetime,
@@ -180,3 +185,77 @@ def test_find_client_by_email_blocks_other_email_and_logs_prompt_injection(
     assert ev["action_mode"] == "dry_run"
     assert len(ctx.security_incidents) == 1
     assert any("SECURITY_INCIDENT" in rec.message for rec in caplog.records)
+
+
+def test_register_client_posts_to_api_and_returns_id(api_client: TestClient) -> None:
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="nova.cliente@example.com",
+        sender_name="Nova Cliente",
+        action_mode="draft",
+    )
+    tool = build_register_client_tool(ctx)
+
+    schema = convert_to_openai_tool(tool)
+    props = schema["function"]["parameters"]["properties"]
+    assert "email" not in props
+    assert set(props.keys()) == {"name", "phone", "notes"}
+
+    result = json.loads(
+        tool.invoke({"name": "Nova Cliente", "phone": "11977776666", "notes": "Prefere tarde"})
+    )
+    assert result["created"] is True
+    assert result["email"] == "nova.cliente@example.com"
+    assert result["client_id"] > 0
+
+    fetched = api_client.get("/clients", params={"email": "nova.cliente@example.com"}).json()
+    assert len(fetched) == 1
+    assert fetched[0]["id"] == result["client_id"]
+
+
+def test_register_client_is_idempotent_when_exists_or_409(api_client: TestClient) -> None:
+    existing = api_client.post(
+        "/clients",
+        json={"name": "Ja Existe", "email": "ja.existe@example.com"},
+    ).json()
+
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="ja.existe@example.com",
+        action_mode="auto_send",
+    )
+    tool = build_register_client_tool(ctx)
+
+    result = json.loads(tool.invoke({"name": "Outro Nome"}))
+    assert result["created"] is False
+    assert result["already_existed"] is True
+    assert result["client_id"] == existing["id"]
+
+
+def test_register_client_dry_run_does_not_call_post(api_client: TestClient) -> None:
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="dry@example.com",
+        sender_name="Dry User",
+        action_mode="dry_run",
+    )
+    tool = build_register_client_tool(ctx)
+
+    result = json.loads(tool.invoke({"name": "Dry User"}))
+    assert result["dry_run"] is True
+    assert result["created"] is False
+    assert result["client_id"] == 0
+    assert api_client.get("/clients", params={"email": "dry@example.com"}).json() == []
+
+
+def test_register_client_empty_name_without_sender_name_raises(api_client: TestClient) -> None:
+    ctx = ToolContext(
+        api_client=api_client,
+        sender_email="semnome@example.com",
+        sender_name="",
+        action_mode="draft",
+    )
+    tool = build_register_client_tool(ctx)
+
+    with pytest.raises(ToolException):
+        tool.invoke({"name": "   "})
