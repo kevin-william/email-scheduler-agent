@@ -1,4 +1,4 @@
-# TASK-03 — Tool `check_availability`
+# TASK-03 — Tool `check_availability` (via API HTTP)
 
 - **Status:** Pendente
 - **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md)
@@ -7,7 +7,7 @@
 ---
 
 ## 1. Objetivo
-Permitir que o agente consulte no PostgreSQL os horários livres e ocupados de uma data específica, aplicando as regras de dias úteis (`WORK_DAYS`), horário comercial (`BUSINESS_HOURS_START`..`BUSINESS_HOURS_END`), duração (`APPOINTMENT_DURATION_MINUTES`) e fuso (`TIMEZONE`).
+Consultar na API FastAPI (`GET /appointments/availability?date=YYYY-MM-DD`) os horários disponíveis e ocupados de uma data específica.
 
 ---
 
@@ -25,44 +25,32 @@ Permitir que o agente consulte no PostgreSQL os horários livres e ocupados de u
 | `target_date` | `str` | Sim | `"Data desejada no formato YYYY-MM-DD (ex: 2026-12-21)."` |
 
 ### Contexto Oculto (`ToolContext`)
-- `session: Session`
-- `settings: Settings`
+- `api_client: httpx.Client`
+- `timezone: str`
 
 ---
 
 ## 4. Fluxo de Execução Passo a Passo (Ponta a Ponta)
 1. **Parse da data:**
-   - Executar `parsed_date = date.fromisoformat(target_date.strip())`.
-   - Em `ValueError`, lançar `ToolException("Data inválida. Informe exatamente no formato YYYY-MM-DD, ex: 2026-12-21.")`.
+   - `parsed_date = date.fromisoformat(target_date.strip())`; em `ValueError`, lançar `ToolException("Data inválida. Informe exatamente no formato YYYY-MM-DD, ex: 2026-12-21.")`.
 2. **Bloqueio de data passada:**
-   - Obter `today = datetime.now(ctx.settings.tz).date()`.
+   - `today = datetime.now(ctx.tz).date()`.
    - Se `parsed_date < today`, lançar `ToolException(f"A data {parsed_date.isoformat()} já passou. Informe uma data igual ou posterior a {today.isoformat()}.")`.
-3. **Consulta ao serviço de agenda:**
-   - Chamar `availability = appointment_service.get_availability(ctx.session, ctx.settings, parsed_date)`.
-4. **Verificação de dia útil:**
-   - Verificar `is_work_day = parsed_date.weekday() in ctx.settings.work_day_numbers`.
-   - Se `not is_work_day`, retornar JSON informando `is_work_day=False`, `available_slots=[]` e mensagem `"Não há atendimento neste dia da semana."`.
-5. **Formatação dos slots para o LLM:**
-   - Montar lista `available` com objetos:
-     - `start_time_iso`: `slot.start_time.isoformat()`
-     - `label`: `f"{slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}"`
-   - Montar lista `booked` no mesmo formato resumido.
-   - Retornar JSON com `date`, `timezone`, `slot_duration_minutes`, `is_work_day`, `available_slots` e `booked_count`.
+3. **Consulta na API FastAPI:**
+   - `resp = _api_request(ctx, "GET", "/appointments/availability", params={"date": parsed_date.isoformat()})`.
+   - Se `resp.status_code != 200`, lançar `ToolException(f"Erro ao consultar disponibilidade na API: {_extract_error_detail(resp)}")`.
+   - Ler `data = resp.json()`.
+4. **Formatação dos slots para o LLM:**
+   - Para cada slot em `data["available_slots"]`, formatar `start_time_iso` e `label` (`HH:MM - HH:MM`).
+   - Se `available_slots` estiver vazio e `booked_slots` estiver vazio, indicar que pode ser dia sem expediente (`"Nenhum horário disponível nesta data (sem expediente ou agenda fechada)."`).
+   - Retornar JSON com `date`, `timezone`, `slot_duration_minutes`, `available_slots` e `booked_count`.
 
 ---
 
-## 5. Casos de Borda & Segurança
-- **Formato `DD/MM/YYYY`:** rejeitado com `ToolException` educativa para o LLM corrigir na próxima iteração.
-- **Consultas canceladas (`status == 'cancelled'`):** já são ignoradas por `get_availability`, então os respectivos horários aparecem como disponíveis.
-- **Consultas com status `pending` (modo `draft`):** são consideradas ocupadas por `get_availability`, evitando ofertar o mesmo horário para dois clientes simultaneamente.
-- **Modo `dry_run`:** somente leitura, executa normalmente.
-
----
-
-## 6. Critérios de Aceite & Testes (`tests/test_agent_tools.py`)
-- `test_check_availability_workday_excludes_booked_and_keeps_cancelled_free`: horário ocupado (`scheduled`/`pending`) não aparece em `available_slots`, enquanto horário cancelado aparece livre.
-- `test_check_availability_weekend_returns_not_work_day`: sábado/domingo retorna `is_work_day=False` e lista vazia.
-- `test_check_availability_past_date_and_invalid_format_raise`: data anterior a hoje ou formato inválido lançam `ToolException`.
+## 5. Critérios de Aceite & Testes (`tests/test_agent_tools.py`)
+- `test_check_availability_calls_api_and_excludes_booked_slots`
+- `test_check_availability_weekend_returns_empty_available_slots`
+- `test_check_availability_past_date_and_invalid_format_raise`
 
 ### Validação
 ```bash
@@ -70,4 +58,4 @@ Permitir que o agente consulte no PostgreSQL os horários livres e ocupados de u
 ```
 
 ### Rollback
-Remover `CheckAvailabilityInput` e `check_availability` de `src/email_monitor/agent/tools.py` e os testes correspondentes em `tests/test_agent_tools.py`.
+Remover `CheckAvailabilityInput` e `build_check_availability_tool` de `src/email_monitor/agent/tools.py` e os testes correspondentes.

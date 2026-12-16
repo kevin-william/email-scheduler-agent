@@ -1,13 +1,13 @@
-# TASK-06 — Tool `reschedule_appointment`
+# TASK-06 — Tool `reschedule_appointment` (via API HTTP)
 
 - **Status:** Pendente
-- **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md), [TASK-04-list-my-appointments.md](./TASK-04-list-my-appointments.md)
+- **Pré-requisitos:** [TASK-00](./TASK-00-fundacao.md), [TASK-04](./TASK-04-list-my-appointments.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 
 ---
 
 ## 1. Objetivo
-Permitir que o agente reagende uma consulta pertencente ao remetente para um novo horário de forma atômica no PostgreSQL (`services/appointments.py:update_appointment`), mantendo o horário original intacto se o novo horário falhar por conflito ou regra de expediente.
+Reagendar uma consulta do remetente via **API FastAPI** (`GET /appointments/{id}` + `PATCH /appointments/{id}`), preservando o horário original em caso de conflito (`409`) e registrando tentativas contra consultas de terceiros.
 
 ---
 
@@ -26,51 +26,36 @@ Permitir que o agente reagende uma consulta pertencente ao remetente para um nov
 | `new_start_time_iso` | `str` | Sim | `"Nova data e hora de início em ISO-8601 com fuso, ex: 2026-12-22T15:00:00-03:00."` |
 
 ### Contexto Oculto (`ToolContext`)
-- `session: Session`
-- `settings: Settings`
-- `sender_email: str`
-- `action_mode: Literal["dry_run", "draft", "auto_send"]`
+- `api_client: httpx.Client`, `sender_email`, `timezone`, `action_mode`
 
 ---
 
 ## 4. Fluxo de Execução Passo a Passo (Ponta a Ponta)
-1. **Validação de ownership e existência:**
-   - Executar `_, appt = _assert_client_owns_appointment(ctx, appointment_id, tool_name="reschedule_appointment", tool_args={"appointment_id": appointment_id, "new_start_time_iso": new_start_time_iso})`.
-   - Caso a consulta pertença a outro cliente, `_assert_client_owns_appointment` registra automaticamente o evento completo em `email_monitor.security` + `security_events` (`rule_triggered="foreign_appointment_access"`) e lança `PromptInjectionToolError`.
-2. **Validação de status atual:**
-   - Se `appt.status in {"cancelled", "completed"}`, lançar `ToolException(f"Não é possível reagendar consulta com status '{appt.status}'.")`.
-3. **Parse e validação do novo horário:**
-   - Converter `new_start = _parse_iso_datetime(new_start_time_iso, ctx.settings)`.
-   - Se `new_start <= datetime.now(ctx.settings.tz)`, lançar `ToolException("O novo horário deve estar no futuro.")`.
-   - Preservar duração original: `duration = appt.end_time - appt.start_time` e `new_end = new_start + duration`.
-4. **Execução no modo `dry_run`:**
-   - Se `ctx.dry_run` for `True`:
-     - Validar `validate_business_hours(new_start, new_end, ctx.settings)`.
-     - Verificar sobreposição com outras consultas ativas (`Appointment.id != appt.id`, `Appointment.status != "cancelled"`, `end_time > utc_start`, `start_time < utc_end`).
-     - Se houver conflito, lançar `ToolException` com `_format_availability_hint(ctx, new_start)`.
-     - Retornar JSON simulado sem alterar a linha no banco.
-5. **Atualização atômica (`draft` / `auto_send`):**
-   - Montar `AppointmentUpdate(start_time=new_start, end_time=new_end, status="pending" if ctx.action_mode == "draft" else None)`.
-   - Guardar `old_start_local = _to_clinic_tz(appt.start_time, ctx.settings).isoformat()`.
-   - Chamar `updated = appointment_service.update_appointment(ctx.session, appt.id, payload, ctx.settings)`.
-   - Mapear `DomainValidationError` -> `ToolException(str(exc))` e `ConflictError` -> `ToolException(f"Novo horário indisponível. Horários livres neste dia: {_format_availability_hint(ctx, new_start)}")`.
-6. **Retorno de sucesso:**
-   - Retornar JSON com `appointment_id=updated.id`, `old_start_time=old_start_local`, `new_start_time`, `new_end_time` (em fuso local) e `status=updated.status`.
+1. **Validação de ownership via API:**
+   - `_, appt = _assert_client_owns_appointment(ctx, appointment_id, tool_name="reschedule_appointment", tool_args={"appointment_id": appointment_id, "new_start_time_iso": new_start_time_iso})`.
+   - Em caso de consulta pertencente a outro cliente, registra em `email_monitor.security` + `POST /security-events` e lança `PromptInjectionToolError`.
+2. **Checagem de status e datas:**
+   - Se `appt["status"] in {"cancelled", "completed"}`, lançar `ToolException`.
+   - Converter `new_start = _parse_iso_datetime(new_start_time_iso, ctx.tz)` e verificar `new_start > datetime.now(ctx.tz)`.
+   - Calcular duração original (`old_end - old_start`) e `new_end = new_start + duration`.
+3. **Execução em `dry_run`:**
+   - Consultar `GET /appointments/availability?date=...` e verificar conflito ignorando o próprio slot atual (`old_start`, `old_end`). Se conflitar, lançar `ToolException` com `_format_availability_hint`.
+   - Retornar JSON simulado **sem** chamar `PATCH /appointments/{id}`.
+4. **Atualização via API (`draft` / `auto_send`):**
+   - Payload: `{"start_time": new_start.isoformat(), "end_time": new_end.isoformat()}`; se `ctx.action_mode == "draft"`, incluir `"status": "pending"`.
+   - Chamar `PATCH /appointments/{appointment_id}`.
+   - Em `409`: lançar `ToolException` com `_format_availability_hint(ctx, new_start)`.
+   - Em `422` / outros erros: lançar `ToolException(_extract_error_detail(resp))`.
+5. **Retorno de sucesso (`200 OK`):**
+   - Retornar JSON com `appointment_id`, `old_start_time`, `new_start_time`, `new_end_time` e `status`.
 
 ---
 
-## 5. Casos de Borda & Segurança
-- **Atomicidade garantida:** se o novo horário colidir com outro agendamento, o rollback da transação mantém o horário antigo intacto no PostgreSQL.
-- **Reagendamento para horário contíguo ao próprio horário antigo:** como é um `UPDATE` na mesma linha, não conflita consigo mesma no `ExcludeConstraint`.
-- **Tentativa de alterar consulta de terceiros:** bloqueada no passo 1 via `_assert_client_owns_appointment` com logging completo do e-mail e argumentos na tabela `security_events`.
-
----
-
-## 6. Critérios de Aceite & Testes (`tests/test_agent_tools.py`)
-- `test_reschedule_appointment_updates_slot_and_frees_old_slot`
-- `test_reschedule_appointment_conflict_preserves_original_and_suggests_slots`
-- `test_reschedule_appointment_dry_run_does_not_modify_db`
-- `test_reschedule_appointment_blocks_cancelled_and_foreign_client`
+## 5. Critérios de Aceite & Testes (`tests/test_agent_tools.py`)
+- `test_reschedule_appointment_patches_via_api_and_frees_old_slot`
+- `test_reschedule_appointment_409_preserves_original_and_suggests_slots`
+- `test_reschedule_appointment_dry_run_does_not_patch`
+- `test_reschedule_appointment_blocks_foreign_client_and_logs_security_event`
 
 ### Validação
 ```bash
@@ -78,4 +63,4 @@ Permitir que o agente reagende uma consulta pertencente ao remetente para um nov
 ```
 
 ### Rollback
-Remover `RescheduleAppointmentInput` e `reschedule_appointment` de `src/email_monitor/agent/tools.py` e os testes correspondentes em `tests/test_agent_tools.py`.
+Remover `RescheduleAppointmentInput` e `build_reschedule_appointment_tool` de `src/email_monitor/agent/tools.py` e os testes correspondentes.

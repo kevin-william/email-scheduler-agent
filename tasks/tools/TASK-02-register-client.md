@@ -1,4 +1,4 @@
-# TASK-02 — Tool `register_client`
+# TASK-02 — Tool `register_client` (via API HTTP)
 
 - **Status:** Pendente
 - **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md), [TASK-01-find-client-by-email.md](./TASK-01-find-client-by-email.md)
@@ -7,7 +7,7 @@
 ---
 
 ## 1. Objetivo
-Permitir que o agente cadastre o remetente na tabela `clients` quando ele ainda não existir no PostgreSQL, obtendo um `client_id` válido (requisito estrito de `create_appointment`).
+Permitir que o agente cadastre o remetente através da API FastAPI (`POST /clients`) quando ele ainda não existir, obtendo um `client_id` válido para futuras chamadas a `POST /appointments`.
 
 ---
 
@@ -27,7 +27,7 @@ Permitir que o agente cadastre o remetente na tabela `clients` quando ele ainda 
 | `notes` | `str \| None` | Não | `"Observações relevantes informadas pelo cliente."` |
 
 ### Contexto Oculto (`ToolContext`)
-- `session: Session`
+- `api_client: httpx.Client`
 - `sender_email: str` *(o campo `email` nunca é aceito do LLM; é sempre fixado em `ctx.sender_email`)*
 - `sender_name: str`
 - `action_mode: Literal["dry_run", "draft", "auto_send"]`
@@ -35,56 +35,39 @@ Permitir que o agente cadastre o remetente na tabela `clients` quando ele ainda 
 ---
 
 ## 4. Fluxo de Execução Passo a Passo (Ponta a Ponta)
-1. **Checagem idempotente inicial:**
-   - Chamar `existing = client_service.get_client_by_email(ctx.session, ctx.sender_email)`.
+1. **Checagem idempotente inicial via API:**
+   - Chamar `existing = _fetch_sender_client(ctx)` (`GET /clients?email=...`).
    - Se `existing is not None`, retornar JSON:
-     ```json
-     {
-       "created": false,
-       "already_existed": true,
-       "client_id": 1,
-       "name": "Maria Silva",
-       "email": "maria@example.com"
-     }
-     ```
+     `{"created": false, "already_existed": true, "client_id": existing["id"], "name": existing["name"], "email": existing["email"]}`.
 2. **Normalização e validação do nome:**
-   - Calcular `clean_name = name.strip() or ctx.sender_name.strip()`.
-   - Se `clean_name` continuar vazio, lançar `ToolException("Não foi possível cadastrar o cliente sem um nome válido.")`.
+   - `clean_name = name.strip() or ctx.sender_name`.
+   - Se vazio, lançar `ToolException("Não foi possível cadastrar o cliente sem um nome válido.")`.
 3. **Tratamento de `dry_run`:**
    - Se `ctx.dry_run` for `True`:
-     - **Não** chamar `create_client` e **não** gravar no banco.
-     - Retornar JSON simulado:
-       ```json
-       {
-         "dry_run": true,
-         "created": false,
-         "client_id": 0,
-         "name": "Maria Silva",
-         "email": "maria@example.com",
-         "message": "[DRY-RUN] Cliente validado; cadastro não gravado no banco."
-       }
-       ```
-4. **Persistência no PostgreSQL (`draft` ou `auto_send`):**
-   - Instanciar `ClientCreate(name=clean_name, email=ctx.sender_email, phone=phone, notes=notes)`.
-   - Chamar `client = client_service.create_client(ctx.session, payload)`.
-   - Se ocorrer `ConflictError` por corrida, buscar novamente com `get_client_by_email` e retornar como `already_existed=True`; se continuar `None`, lançar `ToolException(str(exc))`.
+     - **Não** chamar `POST /clients`.
+     - Retornar JSON simulado: `{"dry_run": true, "created": false, "client_id": 0, "name": clean_name, "email": ctx.sender_email, "message": "[DRY-RUN] Cliente validado; POST /clients não executado."}`.
+4. **Persistência via API (`draft` ou `auto_send`):**
+   - Chamar `resp = _api_request(ctx, "POST", "/clients", json={"name": clean_name, "email": ctx.sender_email, "phone": phone, "notes": notes})`.
+   - Se `resp.status_code == 409`: consultar novamente `_fetch_sender_client(ctx)` e retornar como `already_existed=True`.
+   - Se `resp.status_code != 201`: lançar `ToolException(f"Falha ao cadastrar cliente na API: {_extract_error_detail(resp)}")`.
+   - Ler `created = resp.json()`.
 5. **Retorno de sucesso:**
-   - Retornar JSON com `created=True`, `client_id=client.id`, `name=client.name`, `email=client.email`.
+   - Retornar JSON com `created=True`, `client_id=created["id"]`, `name=created["name"]`, `email=created["email"]`.
 
 ---
 
 ## 5. Casos de Borda & Segurança
-- **E-mail forjado no corpo da mensagem:** o agente não tem argumento `email` no schema, garantindo que nunca crie cadastro em nome de outro endereço.
-- **Nome apenas com espaços (`"   "`):** usa fallback `ctx.sender_name` ou lança `ToolException`.
-- **Reexecução:** se o LLM chamar `register_client` sem ter chamado `find_client_by_email` antes e o cliente já existir, retorna o `client_id` existente sem quebrar o fluxo.
+- **E-mail forjado no corpo da mensagem:** o LLM não controla o campo `email` do `POST /clients`.
+- **Concorrência (`409`):** tratada de forma idempotente via `GET /clients?email=...`.
+- **Modo `dry_run`:** nenhum `POST /clients` é disparado.
 
 ---
 
 ## 6. Critérios de Aceite & Testes (`tests/test_agent_tools.py`)
-- `test_register_client_creates_in_postgres`: persiste novo registro na tabela `clients` com `ctx.sender_email` e retorna `client_id`.
-- `test_register_client_is_idempotent_when_client_exists`: retorna `already_existed=True` e o mesmo `client_id` sem duplicar linha.
-- `test_register_client_dry_run_does_not_persist`: retorna `dry_run=True` e mantém contagem de `clients` em `0`.
-- `test_register_client_empty_name_without_sender_name_raises`: lança `ToolException`.
+- `test_register_client_posts_to_api_and_returns_id`
+- `test_register_client_is_idempotent_when_exists_or_409`
+- `test_register_client_dry_run_does_not_call_post`
+- `test_register_client_empty_name_without_sender_name_raises`
 
 ### Validação
 ```bash
@@ -92,4 +75,4 @@ Permitir que o agente cadastre o remetente na tabela `clients` quando ele ainda 
 ```
 
 ### Rollback
-Remover `RegisterClientInput` e `register_client` de `src/email_monitor/agent/tools.py` e os testes correspondentes em `tests/test_agent_tools.py`.
+Remover `RegisterClientInput` e `build_register_client_tool` de `src/email_monitor/agent/tools.py` e os testes correspondentes.
