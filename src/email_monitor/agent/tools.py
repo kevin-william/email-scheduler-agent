@@ -796,3 +796,26 @@ def build_cancel_appointment_tool(ctx: ToolContext) -> BaseTool:
         )
 
     return cancel_appointment
+
+
+def _handle_tool_error(exc: ToolException) -> str:
+    """Return recoverable ToolException messages to the LLM, but always propagate security blocks."""
+    if isinstance(exc, PromptInjectionToolError):
+        raise exc
+    return str(exc)
+
+
+def build_scheduling_tools(ctx: ToolContext) -> list[BaseTool]:
+    """Assemble the complete HTTP-backed scheduling toolkit bound to ToolContext."""
+    tools: list[BaseTool] = [
+        build_find_client_tool(ctx),
+        build_register_client_tool(ctx),
+        build_list_available_slots_tool(ctx),
+        build_list_my_appointments_tool(ctx),
+        build_book_appointment_tool(ctx),
+        build_reschedule_appointment_tool(ctx),
+        build_cancel_appointment_tool(ctx),
+    ]
+    for item in tools:
+        item.handle_tool_error = _handle_tool_error
+    return tools

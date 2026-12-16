@@ -10,6 +10,7 @@ from email_monitor.agent.tools import (
     build_list_my_appointments_tool,
     build_register_client_tool,
     build_reschedule_appointment_tool,
+    build_scheduling_tools,
 )
 
 __all__ = [
@@ -22,5 +23,6 @@ __all__ = [
     "build_list_my_appointments_tool",
     "build_register_client_tool",
     "build_reschedule_appointment_tool",
+    "build_scheduling_tools",
     "record_prompt_injection",
 ]

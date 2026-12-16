@@ -1,6 +1,6 @@
 # TASK-08 — Fábrica `build_scheduling_tools`, Validação `bind_tools` e Suíte Integrada
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-01](./TASK-01-find-client-by-email.md) até [TASK-07](./TASK-07-cancel-appointment.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 
