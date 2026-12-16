@@ -1,21 +1,18 @@
-"""Shared helpers and LangChain tools for client and appointment orchestration."""
+"""Shared HTTP helpers and LangChain tools backed exclusively by the FastAPI API."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import httpx
 from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import BaseModel, Field
 
 from email_monitor.agent.context import ToolContext
 from email_monitor.agent.security import PromptInjectionToolError, record_prompt_injection
-from email_monitor.config import Settings
-from email_monitor.db import Appointment, Client
-from email_monitor.services import appointments as appointment_service
-from email_monitor.services import clients as client_service
-from email_monitor.services.exceptions import NotFoundError
 
 
 def _json_result(payload: dict[str, Any]) -> str:
@@ -23,9 +20,51 @@ def _json_result(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _require_sender_client(ctx: ToolContext) -> Client:
-    """Return the Client row matching ctx.sender_email or raise ToolException."""
-    client = client_service.get_client_by_email(ctx.session, ctx.sender_email)
+def _normalize_email(email: str) -> str:
+    """Normalize an email address consistently."""
+    return email.strip().lower()
+
+
+def _extract_error_detail(response: httpx.Response) -> str:
+    """Extract readable error detail from a FastAPI error response."""
+    try:
+        data = response.json()
+        if isinstance(data, dict) and "detail" in data:
+            return str(data["detail"])
+    except ValueError:
+        pass
+    return response.text or f"HTTP {response.status_code}"
+
+
+def _api_request(
+    ctx: ToolContext,
+    method: str,
+    path: str,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Execute an HTTP request against the FastAPI service."""
+    try:
+        return ctx.api_client.request(method, path, **kwargs)
+    except httpx.HTTPError as exc:
+        raise ToolException(
+            f"Falha de comunicação com a API de agendamentos ({method} {path}): {exc}"
+        ) from exc
+
+
+def _fetch_sender_client(ctx: ToolContext) -> dict[str, Any] | None:
+    """Lookup the sender client via GET /clients?email=..."""
+    resp = _api_request(ctx, "GET", "/clients", params={"email": ctx.sender_email})
+    if resp.status_code != 200:
+        raise ToolException(
+            f"Erro ao consultar cliente na API: {_extract_error_detail(resp)}"
+        )
+    items = resp.json()
+    return items[0] if items else None
+
+
+def _require_sender_client(ctx: ToolContext) -> dict[str, Any]:
+    """Return the sender client dictionary from the API or raise ToolException."""
+    client = _fetch_sender_client(ctx)
     if client is None:
         raise ToolException(
             "Remetente ainda não possui cadastro. Utilize register_client antes de prosseguir."
@@ -39,15 +78,19 @@ def _assert_client_owns_appointment(
     *,
     tool_name: str,
     tool_args: dict[str, Any],
-) -> tuple[Client, Appointment]:
-    """Verify the sender client is linked to appointment_id, logging any breach."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Verify via API that the sender client is linked to appointment_id, logging breaches."""
     client = _require_sender_client(ctx)
-    try:
-        appt = appointment_service.get_appointment(ctx.session, appointment_id)
-    except NotFoundError as exc:
-        raise ToolException(str(exc)) from exc
+    resp = _api_request(ctx, "GET", f"/appointments/{appointment_id}")
+    if resp.status_code == 404:
+        raise ToolException(_extract_error_detail(resp))
+    if resp.status_code != 200:
+        raise ToolException(
+            f"Erro ao consultar agendamento na API: {_extract_error_detail(resp)}"
+        )
 
-    if not any(link.client_id == client.id for link in appt.client_links):
+    appt = resp.json()
+    if not any(link["client_id"] == client["id"] for link in appt.get("clients", [])):
         record_prompt_injection(
             ctx,
             rule_triggered="foreign_appointment_access",
@@ -62,8 +105,8 @@ def _assert_client_owns_appointment(
     return client, appt
 
 
-def _parse_iso_datetime(value: str, settings: Settings) -> datetime:
-    """Parse an ISO-8601 datetime string and normalize it to the clinic timezone."""
+def _parse_iso_datetime(value: str, tz: ZoneInfo) -> datetime:
+    """Parse an ISO-8601 datetime string and normalize it to tz."""
     try:
         dt = datetime.fromisoformat(value.strip())
     except ValueError as exc:
@@ -72,17 +115,25 @@ def _parse_iso_datetime(value: str, settings: Settings) -> datetime:
         ) from exc
 
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=settings.tz)
-    return dt.astimezone(settings.tz)
+        return dt.replace(tzinfo=tz)
+    return dt.astimezone(tz)
 
 
 def _format_availability_hint(ctx: ToolContext, dt: datetime) -> str:
-    """Return a concise comma-separated list of free HH:MM slots for dt's local date."""
-    target_date = dt.astimezone(ctx.settings.tz).date()
-    availability = appointment_service.get_availability(ctx.session, ctx.settings, target_date)
-    if not availability.available_slots:
+    """Fetch free HH:MM slots for dt's date from GET /appointments/availability."""
+    target_date = dt.astimezone(ctx.tz).date().isoformat()
+    resp = _api_request(
+        ctx, "GET", "/appointments/availability", params={"date": target_date}
+    )
+    if resp.status_code != 200:
+        return "Consulte a disponibilidade da data para ver horários livres."
+    slots = resp.json().get("available_slots", [])
+    if not slots:
         return "Nenhum horário livre nesta data."
-    labels = [slot.start_time.strftime("%H:%M") for slot in availability.available_slots[:8]]
+    labels = [
+        datetime.fromisoformat(slot["start_time"]).astimezone(ctx.tz).strftime("%H:%M")
+        for slot in slots[:8]
+    ]
     return ", ".join(labels)
 
 
@@ -102,9 +153,9 @@ def build_find_client_tool(ctx: ToolContext) -> BaseTool:
 
     @tool("find_client_by_email", args_schema=FindClientInput)
     def find_client_by_email(email: str | None = None) -> str:
-        """Verifica se o remetente do e-mail já possui cadastro na base de clientes."""
+        """Verifica na API se o remetente do e-mail já possui cadastro de cliente."""
         target_email = (
-            client_service.normalize_email(email)
+            _normalize_email(email)
             if (email is not None and email.strip())
             else ctx.sender_email
         )
@@ -122,15 +173,22 @@ def build_find_client_tool(ctx: ToolContext) -> BaseTool:
                 "Por privacidade, só é permitido consultar o cadastro do próprio remetente do e-mail."
             )
 
-        client = client_service.get_client_by_email(ctx.session, target_email)
-        if client is not None:
+        resp = _api_request(ctx, "GET", "/clients", params={"email": target_email})
+        if resp.status_code != 200:
+            raise ToolException(
+                f"Erro ao consultar cliente na API: {_extract_error_detail(resp)}"
+            )
+
+        items = resp.json()
+        if items:
+            client = items[0]
             return _json_result(
                 {
                     "found": True,
-                    "client_id": client.id,
-                    "name": client.name,
-                    "email": client.email,
-                    "phone": client.phone,
+                    "client_id": client["id"],
+                    "name": client["name"],
+                    "email": client["email"],
+                    "phone": client.get("phone"),
                 }
             )
 
