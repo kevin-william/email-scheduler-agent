@@ -1,6 +1,6 @@
 # TASK-00 — Fundação API-First das Tools (`httpx`, Endpoints Auxiliares e `ToolContext`)
 
-- **Status:** Pendente (atualização para acesso exclusivo via API FastAPI)
+- **Status:** Concluída (atualizada para acesso exclusivo via API FastAPI)
 - **Pré-requisitos:** Ambiente `.venv` e container `exercicio01_postgres` ativos (Fase A concluída)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 

@@ -1,6 +1,6 @@
 # TASK-01 — Tool `find_client_by_email` (via API HTTP)
 
-- **Status:** Pendente (atualização para acesso exclusivo via API FastAPI)
+- **Status:** Concluída (atualizada para acesso exclusivo via API FastAPI)
 - **Pré-requisitos:** [TASK-00-fundacao.md](./TASK-00-fundacao.md)
 - **Plano de referência:** [PLAN_TOOLS.md](../../PLAN_TOOLS.md)
 
