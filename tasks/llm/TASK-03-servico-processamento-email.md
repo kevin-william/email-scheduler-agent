@@ -3,6 +3,7 @@
 - **Status:** Pendente
 - **Pré-requisitos:** [TASK-LLM-02](./TASK-02-grafo-langgraph-agendamento.md)
 - **Índice da etapa:** [TASKS_LLM.md](../../TASKS_LLM.md)
+- **Complemento passo a passo literal:** [TASK-03-servico-processamento-email-passo-a-passo.md](./TASK-03-servico-processamento-email-passo-a-passo.md)
 
 ---
 

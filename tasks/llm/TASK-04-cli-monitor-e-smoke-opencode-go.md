@@ -3,6 +3,7 @@
 - **Status:** Pendente
 - **Pré-requisitos:** [TASK-LLM-03](./TASK-LLM-03-servico-processamento-email.md)
 - **Índice da etapa:** [TASKS_LLM.md](../../TASKS_LLM.md)
+- **Complemento passo a passo literal:** [TASK-04-cli-monitor-e-smoke-opencode-go-passo-a-passo.md](./TASK-04-cli-monitor-e-smoke-opencode-go-passo-a-passo.md)
 
 ---
 

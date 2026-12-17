@@ -3,6 +3,7 @@
 - **Status:** Pendente
 - **Pré-requisitos:** [TASK-LLM-00](./TASK-00-guia-e-config-opencode-go.md), [TASK-LLM-01](./TASK-01-chain-triagem-email.md), [Tools TASK-08](../tools/TASK-08-fabrica-e-suite-integrada.md)
 - **Índice da etapa:** [TASKS_LLM.md](../../TASKS_LLM.md)
+- **Complemento passo a passo literal:** [TASK-02-grafo-langgraph-agendamento-passo-a-passo.md](./TASK-02-grafo-langgraph-agendamento-passo-a-passo.md)
 
 ---
 
