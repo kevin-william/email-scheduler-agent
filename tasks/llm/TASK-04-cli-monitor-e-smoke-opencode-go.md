@@ -7,11 +7,11 @@
 
 ## Comandos
 
-- `appointments-api check-llm` consulta o catálogo, invoca o modelo escolhido com uma tool local inofensiva e verifica a chamada retornada. Funciona sem Gmail nem API de agendamento.
-- `appointments-api simulate --from <email> --subject <assunto> --body <texto>` executa o grafo em `dry_run` com um e-mail sintético e imprime o desfecho e a resposta proposta. Usa OpenCode Go e a API de agendamento. Pode registrar incidentes de segurança. Não usa IMAP/SMTP, não grava em `processed_emails` e não altera a agenda.
-- `appointments-api run-once [--limit 10]` executa um lote no Gmail, com o modo configurado e o limite definido em Settings quando omitido.
-- `appointments-api watch [--interval 30]` repete lotes no intervalo configurado e encerra preservando o lote em curso ao receber `SIGINT` ou `SIGTERM`.
+- `appointments-api preflight` valida credenciais reais (sem placeholders) e conectividade/autenticação ativa em PostgreSQL, FastAPI `/health`, OpenCode Go (catálogo + modelo + `ping`) e Gmail IMAP/SMTP.
+- `appointments-api check-llm` consulta o catálogo, confirma a presença do `OPENCODE_MODEL` configurado, invoca o modelo com uma tool local inofensiva (`ping`) e verifica a chamada retornada. Funciona sem Gmail nem API de agendamento.
+- `appointments-api run-once [--limit 10]` executa `preflight` obrigatório e processa um lote no Gmail com o modo configurado (`draft` ou `auto_send`) e o limite definido em Settings quando omitido.
+- `appointments-api watch [--interval 30]` executa `preflight` no boot, repete lotes no intervalo configurado e encerra preservando o lote em curso ao receber `SIGINT` ou `SIGTERM`.
 
 ## Aceite
 
-Testar os comandos com mocks em `tests/test_cli_monitor.py`, incluindo `check-llm` sem retorno de tool call, `simulate` sem cliente Gmail e fechamento dos clientes HTTP. Documentar no `README.md` o smoke test autenticado com `check-llm` e a simulação com dados sintéticos. Registrar a validação real como pendente enquanto não houver credencial e ambiente de teste autorizados.
+Testar os comandos com mocks em `tests/test_cli_monitor.py` e `tests/test_preflight.py`, incluindo `check-llm` sem retorno de tool call ou modelo fora do catálogo, remoção de `simulate`, bloqueio de `preflight` sem chaves/placeholders e fechamento dos clientes HTTP. Documentar no `README.md` a validação com credenciais e acessos reais (`preflight`, `check-llm`, `run-once`, `watch`). Registrar a validação real como pendente enquanto as chaves reais no `.env` não forem fornecidas.

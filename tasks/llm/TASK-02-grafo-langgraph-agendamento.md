@@ -18,12 +18,11 @@ Criar `agent/graph.py` para triar o e-mail, conduzir o ciclo entre modelo e tool
 | `skipped` | E-mail sem assunto de agenda. |
 | `reply_only` | Resposta informativa, pedido de esclarecimento ou sugestão após conflito, sem operação de agenda confirmada. |
 | `appointment_changed` | Agendamento, reagendamento ou cancelamento confirmado pela API. |
-| `simulated` | A tool validou o que faria em `dry_run`. |
 | `security_blocked` | A triagem ou uma tool bloqueou o fluxo. |
 | `review_required` | Triagem inválida, limite atingido, resultado incerto, resposta vazia ou execução parcial que exige conferência. |
 
-Os modos existentes controlam as tools e o despacho. `dry_run` consulta a API e simula alterações. `draft` aplica alterações reais à agenda e salva a resposta como rascunho. `auto_send` aplica alterações reais e envia a resposta. Se a agenda já tiver sido alterada e a resposta falhar, preserve o ID confirmado no resultado para revisão.
+Os modos existentes controlam as tools e o despacho (`draft` e `auto_send`, sem modo simulado/`dry_run`). `draft` aplica alterações reais à agenda (status `pending`) e salva a resposta como rascunho. `auto_send` aplica alterações reais (`scheduled`) e envia a resposta. Se a agenda já tiver sido alterada e a resposta falhar, preserve o ID confirmado no resultado para revisão.
 
 ## Aceite
 
-Validar com modelo roteirizado e HTTP simulado em `tests/test_agent_graph.py`. Cobrir triagem sem tools, agenda alterada em `draft`, simulação sem alteração, conflito `409` com sugestão sem confirmação, bloqueios na triagem e na tool, e interrupção após escrita preservando o ID já confirmado.
+Validar com modelo roteirizado e HTTP em `tests/test_agent_graph.py`. Cobrir triagem sem tools, agenda alterada em `draft`, rejeição de status `simulated`, conflito `409` com sugestão sem confirmação, bloqueios na triagem e na tool, e interrupção após escrita preservando o ID já confirmado.

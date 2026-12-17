@@ -9,4 +9,4 @@
 | **TASK-LLM-01** | Chain LCEL de triagem (`triage_chain`) e filtro pré-LLM | TASK-LLM-00 | [TASK-01-chain-triagem-email.md](./tasks/llm/TASK-01-chain-triagem-email.md) |
 | **TASK-LLM-02** | Grafo LangGraph de agendamento com `build_scheduling_tools(ctx)` e desvio de segurança | TASK-LLM-00, TASK-LLM-01 | [TASK-02-grafo-langgraph-agendamento.md](./tasks/llm/TASK-02-grafo-langgraph-agendamento.md) |
 | **TASK-LLM-03** | Pipeline de processamento (`GmailClient` + LangGraph + `processed_emails` via API + pastas) | TASK-LLM-02 | [TASK-03-servico-processamento-email.md](./tasks/llm/TASK-03-servico-processamento-email.md) |
-| **TASK-LLM-04** | CLI (`check-llm`, `simulate`, `run-once`, `watch`) e smoke test real com OpenCode Go | TASK-LLM-03 | [TASK-04-cli-monitor-e-smoke-opencode-go.md](./tasks/llm/TASK-04-cli-monitor-e-smoke-opencode-go.md) |
+| **TASK-LLM-04** | CLI (`preflight`, `check-llm`, `run-once`, `watch`) e validação real com OpenCode Go e Gmail | TASK-LLM-03 | [TASK-04-cli-monitor-e-smoke-opencode-go.md](./tasks/llm/TASK-04-cli-monitor-e-smoke-opencode-go.md) |
