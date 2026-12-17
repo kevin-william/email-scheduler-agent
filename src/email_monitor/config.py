@@ -50,6 +50,14 @@ class Settings(BaseSettings):
     api_base_url: str = "http://127.0.0.1:8000"
     api_timeout_seconds: float = Field(default=15.0, ge=1.0)
 
+    # LLM (OpenCode Go / Zen)
+    opencode_api_key: str = ""
+    opencode_base_url: str = "https://opencode.ai/zen/go/v1"
+    opencode_model: str = "glm-5"
+    llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    llm_timeout_seconds: float = Field(default=60.0, ge=5.0)
+    llm_max_iterations: int = Field(default=8, ge=2, le=20)
+
     @field_validator("timezone")
     @classmethod
     def _validate_timezone(cls, value: str) -> str:
@@ -77,6 +85,15 @@ class Settings(BaseSettings):
     @property
     def work_day_numbers(self) -> set[int]:
         return {int(p.strip()) for p in self.work_days.split(",") if p.strip()}
+
+    def validate_llm_credentials(self) -> None:
+        """Raise ValueError if OpenCode API key or base URL is missing."""
+        if not self.opencode_api_key.strip():
+            raise ValueError(
+                "OPENCODE_API_KEY must be configured in .env or environment."
+            )
+        if not self.opencode_base_url.strip():
+            raise ValueError("OPENCODE_BASE_URL must not be empty.")
 
 
 @lru_cache(maxsize=1)

@@ -1,6 +1,6 @@
 # TASK-LLM-00 — Guia Prático (OpenCode Go, Tools, Chains e LangGraph) + Fábrica `llm.py`
 
-- **Status:** Pendente
+- **Status:** Concluída
 - **Pré-requisitos:** [TASK-08-fabrica-e-suite-integrada.md](../tools/TASK-08-fabrica-e-suite-integrada.md) concluída
 - **Índice da etapa:** [TASKS_LLM.md](../../TASKS_LLM.md)
 
