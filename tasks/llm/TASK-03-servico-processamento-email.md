@@ -1,47 +1,21 @@
-# TASK-LLM-03 — Pipeline de Processamento (`GmailClient` + LangGraph + `processed_emails`)
+# TASK-LLM-03 — Monitor Gmail e registro de processamento
 
-- **Status:** Pendente
-- **Pré-requisitos:** [TASK-LLM-02](./TASK-02-grafo-langgraph-agendamento.md)
-- **Índice da etapa:** [TASKS_LLM.md](../../TASKS_LLM.md)
-- **Complemento passo a passo literal:** [TASK-03-servico-processamento-email-passo-a-passo.md](./TASK-03-servico-processamento-email-passo-a-passo.md)
+- **Status:** Concluída e validada (mocks de Gmail/LLM e concorrência/PATCH contra PostgreSQL descartável em `tests/test_monitor_pipeline.py`).
+- **Pré-requisito:** [TASK-LLM-02](./TASK-02-grafo-langgraph-agendamento.md)
+- **Índice:** [TASKS_LLM.md](../../TASKS_LLM.md)
+- **Implementação:** [Passo a passo](./TASK-03-servico-processamento-email-passo-a-passo.md)
 
----
+## Objetivo
 
-## 1. Objetivo
-Conectar a biblioteca independente [gmail-client](../../libs/gmail-client/README.md) ao grafo LangGraph (`TASK-LLM-02`) e ao registro de deduplicação/auditoria `processed_emails` (via API FastAPI), executando de ponta a ponta leitura, raciocínio, resposta/rascunho e movimentação de pastas conforme `ACTION_MODE`.
+Ler e-mails com `GmailClient`, consumir `AgentOutcome` e controlar a entrega e a organização no Gmail. O monitor acessa `processed_emails` pela FastAPI. O padrão proposto na configuração é `dry_run`, inclusive no `.env.example`.
 
----
+## Fluxo
 
-## 2. Arquivos Alvo
-- **Alterar:** `src/email_monitor/schemas.py`, `src/email_monitor/api/app.py`
-- **Criar:** `src/email_monitor/services/processed_emails.py`, `src/email_monitor/api/routes/processed_emails.py` *(endpoints `/processed-emails` para claim atômico `message_id` e atualização de desfecho)*
-- **Criar:** `src/email_monitor/monitor.py` *(orquestrador de lote/polling usando `GmailClient` + `httpx.Client` + `build_scheduling_graph`)*
-- **Criar:** `tests/test_monitor_pipeline.py`
+- **Simulação:** `dry_run` ignora o claim de execução real, consulta a API e imprime o que faria. Com e-mail real, o monitor lê via IMAP sem marcar como lido. Não grava em `processed_emails`, não altera a agenda e não escreve no Gmail. A auditoria de segurança das tools continua ativa.
+- **Execução real:** `POST /processed-emails/claim` insere `processing` com chave única por `message_id`. Em `409`, nenhuma etapa com efeito externo é repetida. Um claim pendente ou falho exige conferência antes de liberar novo processamento. Use `PATCH /processed-emails/{id}` para registrar desfechos. O endpoint de listagem fica fora do MVP.
+- **Despacho:** salve rascunhos em `draft` e envie em `auto_send`. Registre `drafted` ou `sent` imediatamente após o retorno de sucesso, antes de marcar ou mover o e-mail. Falha de organização preserva o status da entrega. Uma entrega de resultado incerto exige revisão sem reenvio automático.
+- **Pastas:** use `Consultas/Pendentes` para rascunhos, `Consultas/Processados` para respostas enviadas, `Consultas/Ignorados` para e-mails irrelevantes e `Consultas/Quarentena` para bloqueios. Casos de revisão ficam na pasta original. Se `MARK_AS_SEEN` estiver ativo, marque na origem antes do `MOVE`.
 
----
+## Aceite
 
-## 3. Fluxo Ponta a Ponta por E-mail
-1. **Leitura segura:** `GmailClient.fetch_unread_emails(limit=...)` (via `BODY.PEEK[]`, sem marcar `\Seen` antecipadamente).
-2. **Pré-filtro & Claim atômico na API (`POST /processed-emails/claim`):**
-   - Tenta registrar `message_id` como `processing`. Se já existir (`409`), pula (idempotência / *never-reply-twice*).
-3. **Execução do Grafo LangGraph:**
-   - Monta `ToolContext(api_client=..., sender_email=mail.sender_email, ...)` e roda o grafo (`TASK-LLM-02`).
-4. **Despacho conforme `ACTION_MODE` e resultado:**
-   - **`security_blocked=True`:** não responde nem cria rascunho; garante pasta `Consultas/Quarentena`, move o e-mail (`move_email`) e marca `outcome_status="security_blocked"`.
-   - **`not_appointment` (`should_reply=False`):** não responde; em modo não `dry_run`, move para `Consultas/Ignorados` e marca `\Seen` (se `MARK_AS_SEEN=true`).
-   - **`dry_run`:** apenas registra `outcome_status="dry_run"` em `PATCH /processed-emails/{id}` e loga o que seria enviado/movido, sem tocar no Gmail.
-   - **`draft`:** chama `gmail_client.save_draft_reply(...)`, move para `Consultas/Pendentes` e atualiza `processed_emails` para `drafted`.
-   - **`auto_send`:** chama `gmail_client.reply_email(...)`, move para `Consultas/Agendados`, marca `\Seen` e atualiza `processed_emails` para `sent`.
-
----
-
-## 4. Critérios de Aceite & Testes (`tests/test_monitor_pipeline.py`)
-- `test_monitor_deduplicates_already_processed_message_id`
-- `test_monitor_dry_run_does_not_draft_send_or_move_gmail`
-- `test_monitor_draft_mode_saves_gmail_draft_and_moves_to_pending_folder`
-- `test_monitor_auto_send_replies_smtp_and_moves_to_scheduled_folder`
-- `test_monitor_quarantines_prompt_injection_without_replying`
-
-### Validação & Rollback
-- **Validação:** `.venv/bin/pytest -v tests/test_monitor_pipeline.py`
-- **Rollback:** reverter rotas `/processed-emails`, `monitor.py` e `tests/test_monitor_pipeline.py`.
+Verificar que `dry_run` permite executar o mesmo e-mail depois em modo real, dois claims concorrentes produzem um vencedor e falha após SMTP aceito preserva `sent`. Cobrir rascunho, pasta de mensagens processadas, quarentena sem resposta, revisão sem reenvio e ordem de marcação e movimento. Use fakes para Gmail e LLM e um banco descartável explícito para o teste de concorrência da API.
