@@ -36,19 +36,31 @@ def _extract_error_detail(response: httpx.Response) -> str:
     return response.text or f"HTTP {response.status_code}"
 
 
+class UncertainScheduleToolError(ToolException):
+    """Raised when a mutating schedule API call fails with an uncertain outcome."""
+
+    def __init__(self, message: str, *, appointment_id: int | None = None) -> None:
+        super().__init__(message)
+        self.appointment_id = appointment_id
+
+
 def _api_request(
     ctx: ToolContext,
     method: str,
     path: str,
+    *,
+    uncertain_on_error: bool = False,
+    appointment_id: int | None = None,
     **kwargs: Any,
 ) -> httpx.Response:
     """Execute an HTTP request against the FastAPI service."""
     try:
         return ctx.api_client.request(method, path, **kwargs)
     except httpx.HTTPError as exc:
-        raise ToolException(
-            f"Falha de comunicação com a API de agendamentos ({method} {path}): {exc}"
-        ) from exc
+        msg = f"Falha de comunicação com a API de agendamentos ({method} {path}): {exc}"
+        if uncertain_on_error:
+            raise UncertainScheduleToolError(msg, appointment_id=appointment_id) from exc
+        raise ToolException(msg) from exc
 
 
 def _fetch_sender_client(ctx: ToolContext) -> dict[str, Any] | None:
@@ -584,6 +596,7 @@ def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
             ctx,
             "POST",
             "/appointments",
+            uncertain_on_error=True,
             json={
                 "title": title.strip(),
                 "reason": reason,
@@ -599,6 +612,8 @@ def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
             raise ToolException(
                 f"Horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
             )
+        if resp.status_code >= 500:
+            raise UncertainScheduleToolError(_extract_error_detail(resp))
         if resp.status_code != 201:
             raise ToolException(_extract_error_detail(resp))
 
@@ -692,12 +707,19 @@ def build_reschedule_appointment_tool(ctx: ToolContext) -> BaseTool:
             ctx,
             "PATCH",
             f"/appointments/{appointment_id}",
+            uncertain_on_error=True,
+            appointment_id=appointment_id,
             json=patch_payload,
         )
         if resp.status_code == 409:
             hint = _format_availability_hint(ctx, new_start)
             raise ToolException(
                 f"Novo horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
+            )
+        if resp.status_code >= 500:
+            raise UncertainScheduleToolError(
+                _extract_error_detail(resp),
+                appointment_id=appointment_id,
             )
         if resp.status_code != 200:
             raise ToolException(_extract_error_detail(resp))
@@ -767,10 +789,22 @@ def build_cancel_appointment_tool(ctx: ToolContext) -> BaseTool:
                 }
             )
 
-        resp = _api_request(ctx, "DELETE", f"/appointments/{appointment_id}")
+        resp = _api_request(
+            ctx,
+            "DELETE",
+            f"/appointments/{appointment_id}",
+            uncertain_on_error=True,
+            appointment_id=appointment_id,
+        )
+        if resp.status_code >= 500:
+            raise UncertainScheduleToolError(
+                _extract_error_detail(resp),
+                appointment_id=appointment_id,
+            )
         if resp.status_code != 200:
             raise ToolException(_extract_error_detail(resp))
         cancelled = resp.json()
+        cancelled_id = int(cancelled["id"])
 
         notes = cancelled.get("notes")
         if reason is not None and reason.strip():
@@ -780,10 +814,15 @@ def build_cancel_appointment_tool(ctx: ToolContext) -> BaseTool:
                 ctx,
                 "PATCH",
                 f"/appointments/{appointment_id}",
+                uncertain_on_error=True,
+                appointment_id=cancelled_id,
                 json={"notes": new_notes},
             )
             if patch_resp.status_code != 200:
-                raise ToolException(_extract_error_detail(patch_resp))
+                raise UncertainScheduleToolError(
+                    _extract_error_detail(patch_resp),
+                    appointment_id=cancelled_id,
+                )
             notes = patch_resp.json().get("notes")
 
         return _json_result(
@@ -799,8 +838,8 @@ def build_cancel_appointment_tool(ctx: ToolContext) -> BaseTool:
 
 
 def _handle_tool_error(exc: ToolException) -> str:
-    """Return recoverable ToolException messages to the LLM, but always propagate security blocks."""
-    if isinstance(exc, PromptInjectionToolError):
+    """Return recoverable ToolException messages to the LLM, propagating security blocks and uncertain writes."""
+    if isinstance(exc, (PromptInjectionToolError, UncertainScheduleToolError)):
         raise exc
     return str(exc)
 
