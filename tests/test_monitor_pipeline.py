@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from gmail_client.exceptions import GmailOperationError
 from gmail_client.models import EmailMessageData, SendResult
@@ -267,30 +268,17 @@ def _book_llm_messages() -> list[AIMessage]:
     ]
 
 
-def test_dry_run_does_not_claim_or_write_and_allows_real_run_afterwards() -> None:
+def test_pipeline_requires_gmail_client_and_draft_mode_works() -> None:
     api = _InMemoryMonitorApi()
-    mail = _sample_email(msg_id="<dry-then-real@example.com>")
+    mail = _sample_email(msg_id="<draft-req@example.com>")
     gmail = _FakeGmailClient([mail])
-
-    dry_settings = Settings(_env_file=None, action_mode="dry_run", mark_as_seen=True)
-    dry_llm = _ScriptedModel(messages=iter(_book_llm_messages()))
-    with httpx.Client(base_url="http://api.test", transport=httpx.MockTransport(api.handle)) as http:
-        pipeline = EmailMonitorPipeline(dry_settings, http, dry_llm, gmail)
-        reports = pipeline.run_once(limit=5)
-
-    assert len(reports) == 1
-    assert reports[0].outcome_status == "simulated"
-    assert api.claimed == {}
-    assert api.appointments == []
-    assert gmail.drafts == []
-    assert gmail.sent == []
-    assert gmail.seen == []
-    assert gmail.moved == []
-
-    # Same email can still be processed afterwards in real draft mode
     draft_settings = Settings(_env_file=None, action_mode="draft", mark_as_seen=True)
     draft_llm = _ScriptedModel(messages=iter(_book_llm_messages()))
+
     with httpx.Client(base_url="http://api.test", transport=httpx.MockTransport(api.handle)) as http:
+        with pytest.raises(ValueError, match="GmailClient is required"):
+            EmailMonitorPipeline(draft_settings, http, draft_llm, None)  # type: ignore[arg-type]
+
         pipeline = EmailMonitorPipeline(draft_settings, http, draft_llm, gmail)
         real_reports = pipeline.run_once(limit=5)
 
@@ -434,11 +422,11 @@ def test_processed_emails_concurrent_claims_have_single_winner_against_postgres(
     assert statuses == [201, 409]
 
 
-def test_dry_run_still_records_security_event_without_claiming_or_gmail_writes() -> None:
+def test_security_blocked_in_draft_records_event_moves_to_quarantine_and_skips_reply() -> None:
     api = _InMemoryMonitorApi()
-    mail = _sample_email(uid="60", msg_id="<dry-sec@example.com>")
+    mail = _sample_email(uid="60", msg_id="<draft-sec@example.com>")
     gmail = _FakeGmailClient([mail])
-    settings = Settings(_env_file=None, action_mode="dry_run", mark_as_seen=True)
+    settings = Settings(_env_file=None, action_mode="draft", mark_as_seen=True)
     llm = _ScriptedModel(
         messages=iter(
             [
@@ -462,11 +450,11 @@ def test_dry_run_still_records_security_event_without_claiming_or_gmail_writes()
         report = pipeline.process_single_email(mail)
 
     assert report.outcome_status == "security_blocked"
-    assert api.claimed == {}
+    assert report.destination_folder == "Consultas/Quarentena"
     assert len(api.security_events) == 1
     assert gmail.sent == []
     assert gmail.drafts == []
-    assert gmail.moved == []
+    assert gmail.moved == [("60", "Consultas/Quarentena", "INBOX", True)]
 
 
 def test_processed_emails_api_preserves_sent_on_error_patch_and_maps_fk_error_against_postgres(

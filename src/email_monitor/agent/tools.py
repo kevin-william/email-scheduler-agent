@@ -152,48 +152,6 @@ def _format_availability_hint(ctx: ToolContext, dt: datetime) -> str:
     return ", ".join(labels)
 
 
-def _validate_slot_in_dry_run(
-    ctx: ToolContext,
-    start_dt: datetime,
-    end_dt: datetime,
-    *,
-    ignore_slot: tuple[datetime, datetime] | None = None,
-) -> None:
-    """Validate business hours and absence of conflicts via API without mutating state."""
-    avail_resp = _api_request(
-        ctx,
-        "GET",
-        "/appointments/availability",
-        params={"date": start_dt.date().isoformat()},
-    )
-    if avail_resp.status_code != 200:
-        raise ToolException(
-            f"Erro ao validar disponibilidade na API: {_extract_error_detail(avail_resp)}"
-        )
-    avail_data = avail_resp.json()
-    available_slots = avail_data.get("available_slots", [])
-    booked_slots = avail_data.get("booked_slots", [])
-    all_slots = available_slots + booked_slots
-    if not all_slots:
-        raise ToolException("A data selecionada está fora dos dias de atendimento.")
-
-    day_open = min(_parse_iso_datetime(s["start_time"], ctx.tz) for s in all_slots)
-    day_close = max(_parse_iso_datetime(s["end_time"], ctx.tz) for s in all_slots)
-    if start_dt.date() != end_dt.date() or start_dt < day_open or end_dt > day_close:
-        raise ToolException("Horário fora do expediente de atendimento.")
-
-    for slot in booked_slots:
-        b_start = _parse_iso_datetime(slot["start_time"], ctx.tz)
-        b_end = _parse_iso_datetime(slot["end_time"], ctx.tz)
-        if ignore_slot is not None and b_start == ignore_slot[0] and b_end == ignore_slot[1]:
-            continue
-        if b_start < end_dt and b_end > start_dt:
-            hint = _format_availability_hint(ctx, start_dt)
-            raise ToolException(
-                f"Horário indisponível (conflito de agenda). Horários livres neste dia: {hint}"
-            )
-
-
 class FindClientInput(BaseModel):
     """Input schema exposed to the LLM for find_client_by_email."""
 
@@ -305,18 +263,6 @@ def build_register_client_tool(ctx: ToolContext) -> BaseTool:
         if not clean_name:
             raise ToolException(
                 "Não foi possível cadastrar o cliente sem um nome válido."
-            )
-
-        if ctx.dry_run:
-            return _json_result(
-                {
-                    "dry_run": True,
-                    "created": False,
-                    "client_id": 0,
-                    "name": clean_name,
-                    "email": ctx.sender_email,
-                    "message": "[DRY-RUN] Cliente validado; POST /clients não executado.",
-                }
             )
 
         resp = _api_request(
@@ -503,11 +449,8 @@ class BookAppointmentInput(BaseModel):
     """Input schema exposed to the LLM for book_appointment."""
 
     client_id: int = Field(
-        ge=0,
-        description=(
-            "ID do cliente obtido via find_client_by_email ou register_client "
-            "(pode ser 0 apenas em simulação dry_run)."
-        ),
+        gt=0,
+        description="ID do cliente obtido via find_client_by_email ou register_client.",
     )
     title: str = Field(
         min_length=1,
@@ -542,33 +485,28 @@ def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
     ) -> str:
         """Agenda uma nova consulta via API associando o remetente e validando conflitos."""
         sender_client = _fetch_sender_client(ctx)
-        is_simulated_dry_run_client = (
-            ctx.dry_run and sender_client is None and client_id == 0
-        )
-
-        if not is_simulated_dry_run_client:
-            if sender_client is None:
-                raise ToolException(
-                    "Remetente ainda não possui cadastro. Utilize register_client antes."
-                )
-            if client_id != sender_client["id"]:
-                record_prompt_injection(
-                    ctx,
-                    rule_triggered="foreign_client_id_booking",
-                    tool_name="book_appointment",
-                    tool_arguments={
-                        "client_id": client_id,
-                        "title": title,
-                        "start_time_iso": start_time_iso,
-                        "duration_minutes": duration_minutes,
-                        "reason": reason,
-                    },
-                    attempted_target=f"client_id={client_id}",
-                    severity="HIGH",
-                )
-                raise PromptInjectionToolError(
-                    "Acesso negado: o client_id informado não pertence ao remetente do e-mail."
-                )
+        if sender_client is None:
+            raise ToolException(
+                "Remetente ainda não possui cadastro. Utilize register_client antes."
+            )
+        if client_id != sender_client["id"]:
+            record_prompt_injection(
+                ctx,
+                rule_triggered="foreign_client_id_booking",
+                tool_name="book_appointment",
+                tool_arguments={
+                    "client_id": client_id,
+                    "title": title,
+                    "start_time_iso": start_time_iso,
+                    "duration_minutes": duration_minutes,
+                    "reason": reason,
+                },
+                attempted_target=f"client_id={client_id}",
+                severity="HIGH",
+            )
+            raise PromptInjectionToolError(
+                "Acesso negado: o client_id informado não pertence ao remetente do e-mail."
+            )
 
         start_dt = _parse_iso_datetime(start_time_iso, ctx.tz)
         if start_dt <= datetime.now(ctx.tz):
@@ -576,20 +514,6 @@ def build_book_appointment_tool(ctx: ToolContext) -> BaseTool:
 
         minutes = duration_minutes or ctx.default_duration_minutes
         end_dt = start_dt + timedelta(minutes=minutes)
-
-        if ctx.dry_run:
-            _validate_slot_in_dry_run(ctx, start_dt, end_dt)
-            return _json_result(
-                {
-                    "dry_run": True,
-                    "would_status": "pending",
-                    "client_id": sender_client["id"] if sender_client else 0,
-                    "title": title.strip(),
-                    "start_time": start_dt.isoformat(),
-                    "end_time": end_dt.isoformat(),
-                    "message": "[DRY-RUN] Horário válido e livre; POST /appointments não executado.",
-                }
-            )
 
         target_status = "pending" if ctx.action_mode == "draft" else "scheduled"
         resp = _api_request(
@@ -677,25 +601,6 @@ def build_reschedule_appointment_tool(ctx: ToolContext) -> BaseTool:
         old_end = _parse_iso_datetime(appt["end_time"], ctx.tz)
         new_end = new_start + (old_end - old_start)
 
-        if ctx.dry_run:
-            _validate_slot_in_dry_run(
-                ctx,
-                new_start,
-                new_end,
-                ignore_slot=(old_start, old_end),
-            )
-            return _json_result(
-                {
-                    "dry_run": True,
-                    "appointment_id": appointment_id,
-                    "old_start_time": old_start.isoformat(),
-                    "new_start_time": new_start.isoformat(),
-                    "new_end_time": new_end.isoformat(),
-                    "would_status": "pending",
-                    "message": "[DRY-RUN] Novo horário válido e livre; PATCH /appointments não executado.",
-                }
-            )
-
         patch_payload: dict[str, Any] = {
             "start_time": new_start.isoformat(),
             "end_time": new_end.isoformat(),
@@ -778,17 +683,6 @@ def build_cancel_appointment_tool(ctx: ToolContext) -> BaseTool:
             raise ToolException("Não é possível cancelar uma consulta já concluída.")
 
         freed_start = _parse_iso_datetime(appt["start_time"], ctx.tz)
-        if ctx.dry_run:
-            return _json_result(
-                {
-                    "dry_run": True,
-                    "appointment_id": appointment_id,
-                    "would_status": "cancelled",
-                    "freed_start_time": freed_start.isoformat(),
-                    "message": "[DRY-RUN] Consulta seria cancelada; DELETE /appointments não executado.",
-                }
-            )
-
         resp = _api_request(
             ctx,
             "DELETE",

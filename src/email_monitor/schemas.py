@@ -153,7 +153,7 @@ class SecurityEventCreate(BaseModel):
     email_subject: str = Field(default="", max_length=500)
     email_body: str = ""
     email_sha256: str = Field(min_length=64, max_length=64)
-    action_mode: Literal["dry_run", "draft", "auto_send"] = "draft"
+    action_mode: Literal["draft", "auto_send"] = "draft"
     action_taken: str = Field(min_length=1, max_length=80)
     raw_llm_trace: str | None = None
 

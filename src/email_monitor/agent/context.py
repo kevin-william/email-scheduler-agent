@@ -23,7 +23,7 @@ class ToolContext:
     email_body: str = ""
     timezone: str = "America/Sao_Paulo"
     default_duration_minutes: int = 30
-    action_mode: Literal["dry_run", "draft", "auto_send"] = "draft"
+    action_mode: Literal["draft", "auto_send"] = "draft"
     raw_llm_trace: str | None = None
     security_incidents: list[dict[str, Any]] = field(default_factory=list)
 
@@ -31,11 +31,6 @@ class ToolContext:
         self.sender_email = self.sender_email.strip().lower()
         self.sender_name = self.sender_name.strip()
         ZoneInfo(self.timezone)
-
-    @property
-    def dry_run(self) -> bool:
-        """Return True when tools must validate without mutating business state via API."""
-        return self.action_mode == "dry_run"
 
     @property
     def tz(self) -> ZoneInfo:

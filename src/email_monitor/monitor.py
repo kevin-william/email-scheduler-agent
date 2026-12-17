@@ -56,8 +56,10 @@ class EmailMonitorPipeline:
         settings: Settings,
         api_client: httpx.Client,
         llm: BaseChatModel,
-        gmail_client: GmailClient | None = None,
+        gmail_client: GmailClient,
     ) -> None:
+        if gmail_client is None:
+            raise ValueError("GmailClient is required.")
         self.settings = settings
         self.api_client = api_client
         self.llm = llm
@@ -65,9 +67,6 @@ class EmailMonitorPipeline:
 
     def run_once(self, *, limit: int | None = None) -> list[EmailProcessReport]:
         """Fetch a batch of unread emails from Gmail and process each one."""
-        if self.gmail_client is None:
-            raise ValueError("GmailClient is required for run_once.")
-
         batch_limit = limit if limit is not None else self.settings.max_emails_per_poll
         emails = self.gmail_client.fetch_unread_emails(
             mailbox=self.settings.imap_mailbox,
@@ -90,27 +89,6 @@ class EmailMonitorPipeline:
             default_duration_minutes=self.settings.appointment_duration_minutes,
             action_mode=self.settings.action_mode,
         )
-
-        if self.settings.action_mode == "dry_run":
-            outcome = run_scheduling_agent(
-                mail,
-                ctx,
-                self.llm,
-                max_iterations=self.settings.llm_max_iterations,
-            )
-            return EmailProcessReport(
-                message_id=mail.message_id,
-                uid=mail.uid,
-                sender_email=mail.sender_email,
-                subject=mail.subject,
-                action_mode="dry_run",
-                outcome_status=outcome.status,
-                graph_status=outcome.status,
-                intent=outcome.intent,
-                appointment_id=outcome.appointment_id,
-                reply_subject=_default_reply_subject(mail.subject) if outcome.reply_body else None,
-                reply_body=outcome.reply_body,
-            )
 
         claim_id, claim_error, is_duplicate = self._claim_email(mail)
         if is_duplicate:
@@ -211,26 +189,6 @@ class EmailMonitorPipeline:
         outcome: AgentOutcome,
         proposed_subject: str | None,
     ) -> EmailProcessReport:
-        if outcome.status == "simulated":
-            err = "Unexpected simulated outcome in real action mode."
-            self._patch_processed_email(
-                claim_id,
-                {"outcome_status": "review_required", "error_message": err},
-            )
-            return EmailProcessReport(
-                message_id=mail.message_id,
-                uid=mail.uid,
-                sender_email=mail.sender_email,
-                subject=mail.subject,
-                action_mode=self.settings.action_mode,
-                outcome_status="review_required",
-                graph_status=outcome.status,
-                intent=outcome.intent,
-                appointment_id=outcome.appointment_id,
-                processed_email_id=claim_id,
-                error_message=err,
-            )
-
         if outcome.status == "skipped":
             self._patch_processed_email(claim_id, {"outcome_status": "skipped"})
             org_err = self._organize_email(mail, FOLDER_IGNORED)
@@ -288,26 +246,6 @@ class EmailMonitorPipeline:
                 appointment_id=outcome.appointment_id,
                 reply_subject=proposed_subject,
                 reply_body=outcome.reply_body,
-                processed_email_id=claim_id,
-                error_message=err,
-            )
-
-        if self.gmail_client is None:
-            err = "GmailClient is required to dispatch reply or draft."
-            self._patch_processed_email(
-                claim_id,
-                {"outcome_status": "review_required", "error_message": err},
-            )
-            return EmailProcessReport(
-                message_id=mail.message_id,
-                uid=mail.uid,
-                sender_email=mail.sender_email,
-                subject=mail.subject,
-                action_mode=self.settings.action_mode,
-                outcome_status="review_required",
-                graph_status=outcome.status,
-                intent=outcome.intent,
-                appointment_id=outcome.appointment_id,
                 processed_email_id=claim_id,
                 error_message=err,
             )

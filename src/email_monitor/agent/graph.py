@@ -24,7 +24,6 @@ AgentStatus = Literal[
     "skipped",
     "reply_only",
     "appointment_changed",
-    "simulated",
     "security_blocked",
     "review_required",
 ]
@@ -101,7 +100,6 @@ class AgentGraphState(TypedDict, total=False):
     llm_iterations: int
     confirmed_appointment_id: int | None
     confirmed_operation: str | None
-    simulated_operation: bool
     had_conflict: bool
     uncertain_failure: bool
     security_blocked: bool
@@ -198,7 +196,6 @@ def build_scheduling_graph(
                 "llm_iterations": 0,
                 "confirmed_appointment_id": None,
                 "confirmed_operation": None,
-                "simulated_operation": False,
                 "had_conflict": False,
                 "uncertain_failure": False,
                 "security_blocked": False,
@@ -223,7 +220,6 @@ def build_scheduling_graph(
                 "llm_iterations": 0,
                 "confirmed_appointment_id": None,
                 "confirmed_operation": None,
-                "simulated_operation": False,
                 "had_conflict": False,
                 "uncertain_failure": False,
                 "hit_iteration_limit": False,
@@ -236,7 +232,6 @@ def build_scheduling_graph(
                 "llm_iterations": 0,
                 "confirmed_appointment_id": None,
                 "confirmed_operation": None,
-                "simulated_operation": False,
                 "had_conflict": False,
                 "uncertain_failure": False,
                 "security_blocked": False,
@@ -250,7 +245,6 @@ def build_scheduling_graph(
             "llm_iterations": 0,
             "confirmed_appointment_id": None,
             "confirmed_operation": None,
-            "simulated_operation": False,
             "had_conflict": False,
             "uncertain_failure": False,
             "security_blocked": False,
@@ -311,7 +305,6 @@ def build_scheduling_graph(
         new_messages: list[ToolMessage] = []
         confirmed_id = state.get("confirmed_appointment_id")
         confirmed_op = state.get("confirmed_operation")
-        simulated_op = bool(state.get("simulated_operation", False))
         had_conflict = bool(state.get("had_conflict", False))
 
         for call in tool_calls:
@@ -363,7 +356,6 @@ def build_scheduling_graph(
                     "messages": new_messages,
                     "confirmed_appointment_id": confirmed_id,
                     "confirmed_operation": confirmed_op,
-                    "simulated_operation": simulated_op,
                     "had_conflict": had_conflict,
                     "security_blocked": True,
                 }
@@ -376,7 +368,6 @@ def build_scheduling_graph(
                     "messages": new_messages,
                     "confirmed_appointment_id": preserved_id,
                     "confirmed_operation": confirmed_op,
-                    "simulated_operation": simulated_op,
                     "had_conflict": had_conflict,
                     "uncertain_failure": True,
                 }
@@ -404,10 +395,7 @@ def build_scheduling_graph(
 
             parsed = _parse_tool_json(output_text)
             if parsed is not None:
-                if parsed.get("dry_run") is True:
-                    if tool_name in _WRITE_SCHEDULE_TOOLS or tool_name == "register_client":
-                        simulated_op = True
-                elif tool_name in _WRITE_SCHEDULE_TOOLS and not parsed.get("already_cancelled"):
+                if tool_name in _WRITE_SCHEDULE_TOOLS and not parsed.get("already_cancelled"):
                     appt_id = parsed.get("appointment_id")
                     if isinstance(appt_id, int) and appt_id > 0:
                         confirmed_id = appt_id
@@ -421,7 +409,6 @@ def build_scheduling_graph(
             "messages": new_messages,
             "confirmed_appointment_id": confirmed_id,
             "confirmed_operation": confirmed_op,
-            "simulated_operation": simulated_op,
             "had_conflict": had_conflict,
         }
 
@@ -506,16 +493,6 @@ def build_scheduling_graph(
                     status="appointment_changed",
                     reply_body=reply_body,
                     appointment_id=confirmed_id,
-                )
-            }
-
-        if ctx.dry_run and state.get("simulated_operation"):
-            return {
-                "outcome": AgentOutcome(
-                    intent=intent,
-                    status="simulated",
-                    reply_body=reply_body,
-                    appointment_id=None,
                 )
             }
 

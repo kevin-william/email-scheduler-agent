@@ -6,14 +6,15 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 from gmail_client.models import EmailMessageData
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from email_monitor.agent.context import ToolContext
-from email_monitor.agent.graph import run_scheduling_agent
+from email_monitor.agent.graph import AgentOutcome, run_scheduling_agent
 
 
 class _ScriptedToolChatModel(GenericFakeChatModel):
@@ -193,61 +194,9 @@ def test_graph_book_in_draft_mode_confirms_appointment_id() -> None:
     assert "agendada" in (outcome.reply_body or "")
 
 
-def test_graph_dry_run_simulates_without_mutating_schedule() -> None:
-    write_calls: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/clients":
-            return httpx.Response(200, json=[])
-        if request.method == "GET" and request.url.path == "/appointments/availability":
-            return httpx.Response(
-                200,
-                json={
-                    "date": "2026-12-21",
-                    "timezone": "America/Sao_Paulo",
-                    "slot_duration_minutes": 30,
-                    "available_slots": [
-                        {
-                            "start_time": "2026-12-21T14:00:00-03:00",
-                            "end_time": "2026-12-21T14:30:00-03:00",
-                        }
-                    ],
-                    "booked_slots": [],
-                },
-            )
-        write_calls.append(f"{request.method} {request.url.path}")
-        return httpx.Response(500)
-
-    llm = _ScriptedToolChatModel(
-        messages=iter(
-            [
-                AIMessage(content='{"intent": "book", "suspicious_prompt_injection": false}'),
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "id": "call-1",
-                            "name": "book_appointment",
-                            "args": {
-                                "client_id": 0,
-                                "title": "Consulta",
-                                "start_time_iso": "2026-12-21T14:00:00-03:00",
-                            },
-                        }
-                    ],
-                ),
-                AIMessage(content="[DRY-RUN] Simulacao validada para 21/12 as 14h."),
-            ]
-        )
-    )
-    with httpx.Client(base_url="http://api.test", transport=httpx.MockTransport(handler)) as http:
-        ctx = ToolContext(api_client=http, sender_email="novo@example.com", action_mode="dry_run")
-        outcome = run_scheduling_agent(_sample_email(sender_email="novo@example.com"), ctx, llm)
-
-    assert outcome.status == "simulated"
-    assert outcome.appointment_id is None
-    assert "Simulacao" in (outcome.reply_body or "")
-    assert write_calls == []
+def test_graph_rejects_simulated_outcome_status() -> None:
+    with pytest.raises(ValidationError):
+        AgentOutcome(intent="book", status="simulated", reply_body="Simulado")  # type: ignore[arg-type]
 
 
 def test_graph_409_conflict_produces_reply_only_without_appointment_id() -> None:
