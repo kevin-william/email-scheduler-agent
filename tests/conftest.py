@@ -44,7 +44,7 @@ def db_engine(test_settings: Settings):
     engine.dispose()
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture()
 def clean_tables(db_engine) -> None:
     with db_engine.begin() as conn:
         conn.execute(
@@ -56,7 +56,7 @@ def clean_tables(db_engine) -> None:
 
 
 @pytest.fixture()
-def api_client(test_settings: Settings, db_engine) -> Iterator[TestClient]:
+def api_client(test_settings: Settings, db_engine, clean_tables) -> Iterator[TestClient]:
     app = create_app(test_settings, auto_init_db=False)
     with TestClient(app) as client:
         yield client
