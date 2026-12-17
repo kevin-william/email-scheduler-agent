@@ -3,6 +3,7 @@
 - **Status:** Pendente
 - **Pré-requisitos:** [TASK-LLM-00](./TASK-00-guia-e-config-opencode-go.md)
 - **Índice da etapa:** [TASKS_LLM.md](../../TASKS_LLM.md)
+- **Complemento passo a passo literal:** [TASK-01-chain-triagem-email-passo-a-passo.md](./TASK-01-chain-triagem-email-passo-a-passo.md)
 
 ---
 
