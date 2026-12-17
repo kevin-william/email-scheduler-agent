@@ -30,7 +30,7 @@ def build_chat_model(settings: Settings) -> ChatOpenAI:
     return ChatOpenAI(
         model=settings.opencode_model.strip(),
         base_url=settings.opencode_base_url.strip().rstrip("/"),
-        api_key=settings.opencode_api_key.strip(),
+        api_key=settings.opencode_api_key.get_secret_value().strip(),
         temperature=settings.llm_temperature,
         timeout=settings.llm_timeout_seconds,
     )
@@ -48,7 +48,7 @@ def fetch_opencode_models(
         raise LLMConfigurationError(str(exc)) from exc
 
     models_url = settings.opencode_models_url.strip()
-    api_key = settings.opencode_api_key.strip()
+    api_key = settings.opencode_api_key.get_secret_value().strip()
     headers = {"Authorization": f"Bearer {api_key}"}
 
     try:

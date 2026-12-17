@@ -79,10 +79,37 @@ def test_parse_imap_list_line_and_quoting() -> None:
     assert quote_imap_mailbox("Consultas/Processados") == '"Consultas/Processados"'
 
 
-def test_missing_credentials_raises_auth_error() -> None:
+def test_missing_or_placeholder_credentials_raises_auth_error() -> None:
     client = GmailClient(GmailConfig(email_address="", app_password=""))
     with pytest.raises(GmailAuthError):
         client.list_folders()
+
+    placeholder_client = GmailClient(
+        GmailConfig(
+            email_address="seu.email@gmail.com",
+            app_password="xxxx-xxxx-xxxx-xxxx",
+        )
+    )
+    with pytest.raises(GmailAuthError):
+        placeholder_client.verify_access()
+
+
+def test_verify_access_checks_imap_and_smtp_authentication() -> None:
+    mock_imap = MagicMock()
+    mock_imap.login.return_value = ("OK", [b"Logged in"])
+    mock_smtp = MagicMock()
+    mock_smtp.__enter__.return_value = mock_smtp
+
+    client = GmailClient(GmailConfig(email_address="clinica@gmail.com", app_password="real-app-pw"))
+    with (
+        patch("gmail_client.client.imaplib.IMAP4_SSL", return_value=mock_imap),
+        patch("gmail_client.client.smtplib.SMTP", return_value=mock_smtp),
+    ):
+        client.verify_access()
+
+    mock_imap.login.assert_called_once_with("clinica@gmail.com", "real-app-pw")
+    mock_smtp.starttls.assert_called_once()
+    mock_smtp.login.assert_called_once_with("clinica@gmail.com", "real-app-pw")
 
 
 def test_list_create_ensure_folders_and_fetch() -> None:

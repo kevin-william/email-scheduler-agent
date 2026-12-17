@@ -15,11 +15,34 @@ from email_monitor.agent import (
 from email_monitor.config import Settings
 
 
-def test_settings_defaults_for_opencode_go() -> None:
+def test_settings_defaults_for_opencode_go_and_real_action_mode() -> None:
     settings = Settings(_env_file=None)
     assert settings.opencode_base_url == "https://opencode.ai/inference/go/openai/v1"
     assert settings.opencode_models_url == "https://opencode.ai/inference/go/v1/models"
     assert settings.opencode_model == "glm-5.3"
+    assert settings.action_mode == "draft"
+
+
+def test_settings_rejects_placeholder_keys_and_gmail_credentials() -> None:
+    placeholder_llm = Settings(_env_file=None, opencode_api_key="changeme")
+    with pytest.raises(ValueError, match="OPENCODE_API_KEY"):
+        placeholder_llm.validate_llm_credentials()
+
+    placeholder_gmail = Settings(
+        _env_file=None,
+        gmail_address="seu.email@gmail.com",
+        gmail_app_password="xxxx-xxxx-xxxx-xxxx",
+    )
+    with pytest.raises(ValueError, match="GMAIL_ADDRESS"):
+        placeholder_gmail.validate_gmail_credentials()
+
+    placeholder_pw = Settings(
+        _env_file=None,
+        gmail_address="clinica@gmail.com",
+        gmail_app_password="xxxx-xxxx-xxxx-xxxx",
+    )
+    with pytest.raises(ValueError, match="GMAIL_APP_PASSWORD"):
+        placeholder_pw.validate_gmail_credentials()
 
 
 def test_build_chat_model_requires_api_key() -> None:

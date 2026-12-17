@@ -11,6 +11,19 @@ from pydantic import BaseModel, Field
 from gmail_client.exceptions import GmailAuthError
 
 
+_PLACEHOLDER_EMAILS = {
+    "seu.email@gmail.com",
+    "your.email@gmail.com",
+    "seu_email@gmail.com",
+}
+_PLACEHOLDER_PASSWORDS = {
+    "xxxx-xxxx-xxxx-xxxx",
+    "your-app-password",
+    "changeme",
+    "sua-senha-de-app",
+}
+
+
 class GmailConfig(BaseModel):
     """Connection settings for Gmail IMAP and SMTP."""
 
@@ -46,8 +59,18 @@ class GmailConfig(BaseModel):
         )
 
     def require_credentials(self) -> None:
-        """Validate that email_address and app_password are populated."""
-        if not self.email_address or not self.app_password:
+        """Validate that email_address and app_password are real, non-placeholder values."""
+        email = self.email_address.strip()
+        password = self.app_password.strip()
+        if not email or not password:
             raise GmailAuthError(
                 "GMAIL_ADDRESS and GMAIL_APP_PASSWORD must be provided."
+            )
+        if email.lower() in _PLACEHOLDER_EMAILS or "@" not in email:
+            raise GmailAuthError(
+                "GMAIL_ADDRESS must be configured with a real Gmail account (placeholder or invalid address detected)."
+            )
+        if password.lower() in _PLACEHOLDER_PASSWORDS:
+            raise GmailAuthError(
+                "GMAIL_APP_PASSWORD must be configured with a real Google App Password (placeholder detected)."
             )

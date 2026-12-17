@@ -348,3 +348,32 @@ class GmailClient:
             subject=str(reply_msg["Subject"]),
             message_id=str(reply_msg["Message-ID"]),
         )
+
+    def verify_access(self) -> None:
+        """Verify credentials and active IMAP + SMTP authentication without side effects."""
+        self.config.require_credentials()
+        with self._imap_session():
+            pass
+
+        try:
+            if self.config.smtp_use_ssl or self.config.smtp_port == 465:
+                with smtplib.SMTP_SSL(
+                    self.config.smtp_host,
+                    self.config.smtp_port,
+                    timeout=self.config.timeout_seconds,
+                ) as smtp:
+                    smtp.login(self.config.email_address, self.config.app_password)
+            else:
+                with smtplib.SMTP(
+                    self.config.smtp_host,
+                    self.config.smtp_port,
+                    timeout=self.config.timeout_seconds,
+                ) as smtp:
+                    smtp.ehlo()
+                    smtp.starttls()
+                    smtp.ehlo()
+                    smtp.login(self.config.email_address, self.config.app_password)
+        except smtplib.SMTPAuthenticationError as exc:
+            raise GmailAuthError(f"SMTP authentication failed: {exc}") from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            raise GmailOperationError(f"SMTP connection failed: {exc}") from exc
