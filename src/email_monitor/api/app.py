@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from email_monitor.api.routes.appointments import router as appointments_router
 from email_monitor.api.routes.clients import router as clients_router
+from email_monitor.api.routes.processed_emails import router as processed_emails_router
 from email_monitor.api.routes.security import router as security_router
 from email_monitor.config import Settings, get_settings
 from email_monitor.db import create_db_engine, create_session_factory, init_db
@@ -72,6 +73,7 @@ def create_app(
     app.include_router(clients_router)
     app.include_router(appointments_router)
     app.include_router(security_router)
+    app.include_router(processed_emails_router)
     return app
 
 

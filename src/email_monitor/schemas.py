@@ -9,6 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 AppointmentStatus = Literal["pending", "scheduled", "cancelled", "completed"]
 ClientRole = Literal["primary", "companion", "participant"]
+ProcessedEmailOutcomeStatus = Literal[
+    "processing",
+    "skipped",
+    "security_blocked",
+    "review_required",
+    "drafted",
+    "sent",
+]
 
 
 class ClientCreate(BaseModel):
@@ -155,3 +163,39 @@ class SecurityEventRead(SecurityEventCreate):
 
     id: int
     created_at: datetime
+
+
+class ProcessedEmailClaimCreate(BaseModel):
+    message_id: str = Field(min_length=1, max_length=255)
+    imap_uid: str | None = Field(default=None, max_length=64)
+    mailbox_folder: str | None = Field(default=None, max_length=120)
+    sender_email: str | None = Field(default=None, max_length=255)
+    subject: str | None = Field(default=None, max_length=500)
+
+
+class ProcessedEmailUpdate(BaseModel):
+    intent: str | None = Field(default=None, max_length=50)
+    outcome_status: ProcessedEmailOutcomeStatus | None = None
+    appointment_id: int | None = Field(default=None, gt=0)
+    reply_subject: str | None = Field(default=None, max_length=500)
+    reply_body: str | None = None
+    error_message: str | None = None
+    mailbox_folder: str | None = Field(default=None, max_length=120)
+
+
+class ProcessedEmailRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    message_id: str
+    imap_uid: str | None
+    mailbox_folder: str | None
+    sender_email: str | None
+    subject: str | None
+    intent: str | None
+    outcome_status: str
+    appointment_id: int | None
+    reply_subject: str | None
+    reply_body: str | None
+    error_message: str | None
+    processed_at: datetime

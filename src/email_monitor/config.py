@@ -29,7 +29,10 @@ class Settings(BaseSettings):
     smtp_port: int = 587
     smtp_use_ssl: bool = False
     imap_mailbox: str = "INBOX"
-    action_mode: Literal["dry_run", "draft", "auto_send"] = "draft"
+    action_mode: Literal["dry_run", "draft", "auto_send"] = "dry_run"
+    mark_as_seen: bool = False
+    max_emails_per_poll: int = Field(default=10, ge=1, le=100)
+    poll_interval_seconds: int = Field(default=30, ge=1, le=3600)
 
     # PostgreSQL
     database_url: str = (
