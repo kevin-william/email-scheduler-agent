@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from email_monitor.agent import (
     LLMConfigurationError,
@@ -16,38 +15,49 @@ from email_monitor.agent import (
 from email_monitor.config import Settings
 
 
+def test_settings_defaults_for_opencode_go() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.opencode_base_url == "https://opencode.ai/inference/go/openai/v1"
+    assert settings.opencode_models_url == "https://opencode.ai/inference/go/v1/models"
+    assert settings.opencode_model == "glm-5.3"
+
+
 def test_build_chat_model_requires_api_key() -> None:
-    settings = Settings(opencode_api_key="", opencode_base_url="https://opencode.ai/zen/go/v1")
+    settings = Settings(
+        _env_file=None,
+        opencode_api_key="",
+        opencode_base_url="https://opencode.ai/inference/go/openai/v1",
+    )
     with pytest.raises(LLMConfigurationError, match="OPENCODE_API_KEY"):
         build_chat_model(settings)
 
 
-def test_build_chat_model_configures_opencode_go_base_url_and_bind_tools(
-    api_client: TestClient,
-) -> None:
+def test_build_chat_model_configures_opencode_go_base_url_and_bind_tools() -> None:
     settings = Settings(
+        _env_file=None,
         opencode_api_key="oc-test-key",
-        opencode_base_url="https://opencode.ai/zen/go/v1/",
-        opencode_model="glm-5",
+        opencode_base_url="https://opencode.ai/inference/go/openai/v1/",
+        opencode_model="glm-5.3",
         llm_temperature=0.0,
         llm_timeout_seconds=45.0,
     )
     llm = build_chat_model(settings)
-    assert llm.model_name == "glm-5"
-    assert llm.openai_api_base == "https://opencode.ai/zen/go/v1"
+    assert llm.model_name == "glm-5.3"
+    assert llm.openai_api_base == "https://opencode.ai/inference/go/openai/v1"
     assert llm.temperature == 0.0
     assert llm.request_timeout == 45.0
 
-    tools = build_scheduling_tools(
-        ToolContext(api_client=api_client, sender_email="user@example.com")
-    )
-    bound = llm.bind_tools(tools)
-    assert len(bound.kwargs["tools"]) == 7
+    with httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200))) as dummy_http:
+        tools = build_scheduling_tools(
+            ToolContext(api_client=dummy_http, sender_email="user@example.com")
+        )
+        bound = llm.bind_tools(tools)
+        assert len(bound.kwargs["tools"]) == 7
 
 
-def test_fetch_opencode_models_parses_catalog_with_mock_transport() -> None:
+def test_fetch_opencode_models_uses_independent_models_url() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url == httpx.URL("https://opencode.ai/zen/go/v1/models")
+        assert request.url == httpx.URL("https://opencode.ai/inference/go/v1/models")
         assert request.headers["Authorization"] == "Bearer oc-test-key"
         return httpx.Response(
             200,
@@ -55,26 +65,37 @@ def test_fetch_opencode_models_parses_catalog_with_mock_transport() -> None:
                 "object": "list",
                 "data": [
                     {"id": "kimi-k2.5"},
-                    {"id": "glm-5"},
-                    {"id": "glm-5"},
+                    {"id": "glm-5.3"},
+                    {"id": "glm-5.3"},
                 ],
             },
         )
 
     settings = Settings(
+        _env_file=None,
         opencode_api_key="oc-test-key",
-        opencode_base_url="https://opencode.ai/zen/go/v1",
+        opencode_base_url="https://opencode.ai/inference/go/openai/v1",
+        opencode_models_url="https://opencode.ai/inference/go/v1/models",
     )
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         models = fetch_opencode_models(settings, http_client=client)
-    assert models == ["glm-5", "kimi-k2.5"]
+    assert models == ["glm-5.3", "kimi-k2.5"]
 
 
-def test_fetch_opencode_models_raises_on_http_error() -> None:
+def test_fetch_opencode_models_raises_on_http_error_without_exposing_key() -> None:
+    secret = "oc-super-secret-key"
+
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, text="Unauthorized")
+        return httpx.Response(401, text=f"Unauthorized for {secret}")
 
-    settings = Settings(opencode_api_key="bad-key")
+    settings = Settings(_env_file=None, opencode_api_key=secret)
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(LLMConfigurationError, match="HTTP 401"):
+        with pytest.raises(LLMConfigurationError, match="HTTP 401") as exc_info:
             fetch_opencode_models(settings, http_client=client)
+    assert secret not in str(exc_info.value)
+
+
+def test_fetch_opencode_models_requires_models_url() -> None:
+    settings = Settings(_env_file=None, opencode_api_key="oc-test-key", opencode_models_url="  ")
+    with pytest.raises(LLMConfigurationError, match="OPENCODE_MODELS_URL"):
+        fetch_opencode_models(settings)

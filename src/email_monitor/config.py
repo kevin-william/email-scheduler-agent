@@ -50,10 +50,11 @@ class Settings(BaseSettings):
     api_base_url: str = "http://127.0.0.1:8000"
     api_timeout_seconds: float = Field(default=15.0, ge=1.0)
 
-    # LLM (OpenCode Go / Zen)
+    # LLM (OpenCode Go)
     opencode_api_key: str = ""
-    opencode_base_url: str = "https://opencode.ai/zen/go/v1"
-    opencode_model: str = "glm-5"
+    opencode_base_url: str = "https://opencode.ai/inference/go/openai/v1"
+    opencode_models_url: str = "https://opencode.ai/inference/go/v1/models"
+    opencode_model: str = "glm-5.3"
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_timeout_seconds: float = Field(default=60.0, ge=5.0)
     llm_max_iterations: int = Field(default=8, ge=2, le=20)
@@ -94,6 +95,8 @@ class Settings(BaseSettings):
             )
         if not self.opencode_base_url.strip():
             raise ValueError("OPENCODE_BASE_URL must not be empty.")
+        if not self.opencode_models_url.strip():
+            raise ValueError("OPENCODE_MODELS_URL must not be empty.")
 
 
 @lru_cache(maxsize=1)
