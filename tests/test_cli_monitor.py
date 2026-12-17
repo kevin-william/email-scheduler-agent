@@ -1,4 +1,4 @@
-"""Unit tests for TASK-LLM-04 CLI commands (check-llm, simulate, run-once, watch)."""
+"""Unit tests for strict preflight and CLI commands (preflight, check-llm, run-once, watch)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,16 @@ import os
 import signal
 
 import httpx
+import pytest
 from gmail_client.models import EmailMessageData
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 
-from email_monitor import cli
+from email_monitor import cli, preflight
 from email_monitor.agent.llm import LLMConfigurationError
 from email_monitor.config import Settings
+from email_monitor.preflight import PreflightError, PreflightReport
 
 
 class _FakeCliModel(GenericFakeChatModel):
@@ -21,13 +23,33 @@ class _FakeCliModel(GenericFakeChatModel):
         return RunnableLambda(lambda msgs: self.invoke(msgs))
 
 
+def _configured_settings(**overrides) -> Settings:
+    defaults = {
+        "_env_file": None,
+        "opencode_api_key": "oc-test-key",
+        "opencode_model": "glm-5.3",
+        "gmail_address": "clinica@gmail.com",
+        "gmail_app_password": "real-app-password",
+        "action_mode": "draft",
+        "api_base_url": "http://api.test",
+    }
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
+def test_cli_does_not_expose_simulate_command() -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["simulate", "--from", "a@b.com", "--subject", "Oi", "--body", "Teste"])
+    assert exc_info.value.code == 2
+
+
 def test_cli_check_llm_succeeds_when_catalog_and_ping_tool_call_are_valid(
     monkeypatch,
     capsys,
 ) -> None:
-    settings = Settings(_env_file=None, opencode_api_key="oc-test-key", opencode_model="glm-5.3")
+    settings = _configured_settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "fetch_opencode_models", lambda _s: ["glm-5.3", "kimi-k2.5"])
+    monkeypatch.setattr(preflight, "fetch_opencode_models", lambda _s, **_kw: ["glm-5.3", "kimi-k2.5"])
     llm = _FakeCliModel(
         messages=iter(
             [
@@ -47,14 +69,27 @@ def test_cli_check_llm_succeeds_when_catalog_and_ping_tool_call_are_valid(
     assert "sim" in out
 
 
+def test_cli_check_llm_fails_when_configured_model_is_missing_from_catalog(
+    monkeypatch,
+    capsys,
+) -> None:
+    settings = _configured_settings(opencode_model="glm-5")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(preflight, "fetch_opencode_models", lambda _s, **_kw: ["glm-5.3"])
+
+    exit_code = cli.main(["check-llm"])
+    err = capsys.readouterr().err
+    assert exit_code == 1
+    assert "glm-5" in err
+
+
 def test_cli_check_llm_fails_when_model_does_not_return_ping_tool_call(
     monkeypatch,
     capsys,
 ) -> None:
-    settings = Settings(_env_file=None, opencode_api_key="oc-secret-key", opencode_model="glm-5.3")
+    settings = _configured_settings(opencode_api_key="oc-secret-key")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "fetch_opencode_models", lambda _s: ["glm-5.3"])
-    # Model replies with plain text instead of calling ping
+    monkeypatch.setattr(preflight, "fetch_opencode_models", lambda _s, **_kw: ["glm-5.3"])
     llm = _FakeCliModel(messages=iter([AIMessage(content="ok")]))
     monkeypatch.setattr(cli, "build_chat_model", lambda _s: llm)
 
@@ -69,13 +104,13 @@ def test_cli_check_llm_fails_on_catalog_error_without_exposing_key(
     monkeypatch,
     capsys,
 ) -> None:
-    settings = Settings(_env_file=None, opencode_api_key="oc-secret-key", opencode_model="glm-5.3")
+    settings = _configured_settings(opencode_api_key="oc-secret-key")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
-    def _fail_catalog(_s):
+    def _fail_catalog(_s, **_kw):
         raise LLMConfigurationError("Failed to list OpenCode models (HTTP 401): Unauthorized")
 
-    monkeypatch.setattr(cli, "fetch_opencode_models", _fail_catalog)
+    monkeypatch.setattr(preflight, "fetch_opencode_models", _fail_catalog)
 
     exit_code = cli.main(["check-llm"])
     err = capsys.readouterr().err
@@ -84,33 +119,70 @@ def test_cli_check_llm_fails_on_catalog_error_without_exposing_key(
     assert "oc-secret-key" not in err
 
 
-def test_cli_simulate_forces_dry_run_without_gmail_client_and_closes_http(
+def test_cli_preflight_fails_when_credentials_are_missing_or_placeholders(
     monkeypatch,
     capsys,
 ) -> None:
-    # Even if Settings is configured with auto_send, simulate must force dry_run
     settings = Settings(
         _env_file=None,
-        opencode_api_key="oc-test-key",
-        action_mode="auto_send",
-        api_base_url="http://api.test",
+        opencode_api_key="",
+        gmail_address="seu.email@gmail.com",
+        gmail_app_password="xxxx-xxxx-xxxx-xxxx",
     )
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
-    def _fail_gmail(*_args, **_kwargs):
-        raise AssertionError("GmailClient must NOT be instantiated by simulate")
+    exit_code = cli.main(["preflight"])
+    err = capsys.readouterr().err
+    assert exit_code == 1
+    assert "OPENCODE_API_KEY" in err
 
-    monkeypatch.setattr(cli, "GmailClient", _fail_gmail)
 
-    llm = _FakeCliModel(
-        messages=iter(
-            [
-                AIMessage(content='{"intent": "inquiry", "suspicious_prompt_injection": false}'),
-                AIMessage(content="Temos horarios livres na segunda as 10:00 e 14:00."),
-            ]
-        )
+def test_cli_preflight_succeeds_when_all_dependencies_pass(
+    monkeypatch,
+    capsys,
+) -> None:
+    settings = _configured_settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        cli,
+        "run_preflight",
+        lambda _s, **_kw: PreflightReport(
+            database_ok=True,
+            api_ok=True,
+            llm_ok=True,
+            llm_model="glm-5.3",
+            catalog_count=5,
+            gmail_ok=True,
+        ),
     )
-    monkeypatch.setattr(cli, "build_chat_model", lambda _s: llm)
+
+    exit_code = cli.main(["preflight"])
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Preflight aprovado" in out
+    assert "glm-5.3" in out
+
+
+def test_cli_run_once_aborts_when_preflight_fails(monkeypatch, capsys) -> None:
+    settings = _configured_settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    class _FailGmail:
+        def __init__(self, _cfg) -> None:
+            pass
+
+        def verify_access(self) -> None:
+            raise AssertionError("Should not bypass preflight")
+
+        def fetch_unread_emails(self, **_kwargs):
+            raise AssertionError("fetch_unread_emails must NOT run when preflight fails")
+
+    monkeypatch.setattr(cli, "GmailClient", _FailGmail)
+    monkeypatch.setattr(
+        cli,
+        "run_preflight",
+        lambda _s, **_kw: (_ for _ in ()).throw(PreflightError("Gmail auth failed")),
+    )
 
     created_clients: list[httpx.Client] = []
     real_client_cls = httpx.Client
@@ -118,40 +190,36 @@ def test_cli_simulate_forces_dry_run_without_gmail_client_and_closes_http(
     def _fake_httpx_client(**kwargs):
         client = real_client_cls(
             base_url=kwargs.get("base_url", "http://api.test"),
-            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[])),
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"status": "ok"})),
         )
         created_clients.append(client)
         return client
 
     monkeypatch.setattr(cli.httpx, "Client", _fake_httpx_client)
 
-    exit_code = cli.main(
-        [
-            "simulate",
-            "--from",
-            "cliente@example.test",
-            "--subject",
-            "Consulta",
-            "--body",
-            "Quero saber os horarios de segunda",
-        ]
-    )
-    out = capsys.readouterr().out
-    assert exit_code == 0
-    assert "reply_only" in out
-    assert "10:00" in out
+    exit_code = cli.main(["run-once", "--limit", "3"])
+    err = capsys.readouterr().err
+    assert exit_code == 1
+    assert "Gmail auth failed" in err
     assert len(created_clients) == 1
     assert created_clients[0].is_closed is True
 
 
 def test_cli_run_once_respects_limit_and_closes_http_client(monkeypatch, capsys) -> None:
-    settings = Settings(
-        _env_file=None,
-        opencode_api_key="oc-test-key",
-        action_mode="dry_run",
-        max_emails_per_poll=10,
-    )
+    settings = _configured_settings(max_emails_per_poll=10)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        cli,
+        "run_preflight",
+        lambda _s, **_kw: PreflightReport(
+            database_ok=True,
+            api_ok=True,
+            llm_ok=True,
+            llm_model="glm-5.3",
+            catalog_count=1,
+            gmail_ok=True,
+        ),
+    )
 
     seen_limits: list[int] = []
     created_clients: list[httpx.Client] = []
@@ -174,6 +242,15 @@ def test_cli_run_once_respects_limit_and_closes_http_client(monkeypatch, capsys)
                 )
             ]
 
+        def ensure_folder(self, _folder: str) -> bool:
+            return False
+
+        def mark_as_seen(self, _uid: str, mailbox=None) -> None:
+            return None
+
+        def move_email(self, _uid: str, _dest: str, *, mailbox=None) -> None:
+            return None
+
     monkeypatch.setattr(cli, "GmailClient", _FakeGmail)
     llm = _FakeCliModel(messages=iter([]))
     monkeypatch.setattr(cli, "build_chat_model", lambda _s: llm)
@@ -181,9 +258,16 @@ def test_cli_run_once_respects_limit_and_closes_http_client(monkeypatch, capsys)
     real_client_cls = httpx.Client
 
     def _fake_httpx_client(**kwargs):
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/processed-emails/claim":
+                return httpx.Response(201, json={"id": 1})
+            if request.method == "PATCH" and request.url.path == "/processed-emails/1":
+                return httpx.Response(200, json={"id": 1})
+            return httpx.Response(200, json=[])
+
         client = real_client_cls(
             base_url=kwargs.get("base_url", "http://api.test"),
-            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[])),
+            transport=httpx.MockTransport(_handler),
         )
         created_clients.append(client)
         return client
@@ -203,14 +287,20 @@ def test_cli_watch_stops_gracefully_on_signal_after_current_batch_and_closes_htt
     monkeypatch,
     capsys,
 ) -> None:
-    settings = Settings(
-        _env_file=None,
-        opencode_api_key="oc-test-key",
-        action_mode="dry_run",
-        poll_interval_seconds=5,
-        max_emails_per_poll=4,
-    )
+    settings = _configured_settings(poll_interval_seconds=5, max_emails_per_poll=4)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        cli,
+        "run_preflight",
+        lambda _s, **_kw: PreflightReport(
+            database_ok=True,
+            api_ok=True,
+            llm_ok=True,
+            llm_model="glm-5.3",
+            catalog_count=1,
+            gmail_ok=True,
+        ),
+    )
 
     batch_calls: list[int] = []
     created_clients: list[httpx.Client] = []
@@ -221,7 +311,6 @@ def test_cli_watch_stops_gracefully_on_signal_after_current_batch_and_closes_htt
 
         def fetch_unread_emails(self, *, mailbox=None, limit=10):
             batch_calls.append(limit)
-            # Trigger SIGTERM during the first batch; watch must finish it and exit
             os.kill(os.getpid(), signal.SIGTERM)
             return [
                 EmailMessageData(
@@ -235,6 +324,15 @@ def test_cli_watch_stops_gracefully_on_signal_after_current_batch_and_closes_htt
                 )
             ]
 
+        def ensure_folder(self, _folder: str) -> bool:
+            return False
+
+        def mark_as_seen(self, _uid: str, mailbox=None) -> None:
+            return None
+
+        def move_email(self, _uid: str, _dest: str, *, mailbox=None) -> None:
+            return None
+
     monkeypatch.setattr(cli, "GmailClient", _FakeGmail)
     llm = _FakeCliModel(messages=iter([]))
     monkeypatch.setattr(cli, "build_chat_model", lambda _s: llm)
@@ -242,9 +340,16 @@ def test_cli_watch_stops_gracefully_on_signal_after_current_batch_and_closes_htt
     real_client_cls = httpx.Client
 
     def _fake_httpx_client(**kwargs):
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/processed-emails/claim":
+                return httpx.Response(201, json={"id": 2})
+            if request.method == "PATCH" and request.url.path == "/processed-emails/2":
+                return httpx.Response(200, json={"id": 2})
+            return httpx.Response(200, json=[])
+
         client = real_client_cls(
             base_url=kwargs.get("base_url", "http://api.test"),
-            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[])),
+            transport=httpx.MockTransport(_handler),
         )
         created_clients.append(client)
         return client
@@ -262,7 +367,7 @@ def test_cli_watch_stops_gracefully_on_signal_after_current_batch_and_closes_htt
 
 
 def test_cli_validates_positive_limit_and_interval(monkeypatch) -> None:
-    settings = Settings(_env_file=None, opencode_api_key="oc-test-key")
+    settings = _configured_settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
     assert cli.main(["run-once", "--limit", "0"]) == 2
