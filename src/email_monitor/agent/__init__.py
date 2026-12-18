@@ -17,6 +17,8 @@ from email_monitor.agent.graph import (
 from email_monitor.agent.llm import (
     LLMConfigurationError,
     build_chat_model,
+    fetch_google_models,
+    fetch_llm_models,
     fetch_opencode_models,
 )
 from email_monitor.agent.security import PromptInjectionToolError, record_prompt_injection
@@ -53,6 +55,8 @@ __all__ = [
     "build_scheduling_graph",
     "build_scheduling_tools",
     "build_triage_chain",
+    "fetch_google_models",
+    "fetch_llm_models",
     "fetch_opencode_models",
     "record_prompt_injection",
     "run_scheduling_agent",
