@@ -16,7 +16,24 @@ _PLACEHOLDER_API_KEYS = {
     "sua-chave",
     "opencode-api-key",
     "sk-placeholder",
+    "google-api-key",
+    "your-google-api-key",
+    "sua-chave-google",
 }
+_GOOGLE_COMPAT_SUFFIXES = ("/v1beta/openai", "/v1/openai", "/v1beta")
+
+
+def normalize_google_base_url(value: object) -> str:
+    """Strip whitespace, trailing slashes, and OpenAI-compat suffixes from Google base URL."""
+    if value is None:
+        return ""
+    clean = str(value).strip().rstrip("/")
+    lowered = clean.lower()
+    for suffix in _GOOGLE_COMPAT_SUFFIXES:
+        if lowered.endswith(suffix):
+            clean = clean[: -len(suffix)].rstrip("/")
+            break
+    return clean
 _PLACEHOLDER_GMAIL_ADDRESSES = {
     "seu.email@gmail.com",
     "your.email@gmail.com",
@@ -72,7 +89,14 @@ class Settings(BaseSettings):
     api_base_url: str = "http://127.0.0.1:8000"
     api_timeout_seconds: float = Field(default=15.0, ge=1.0)
 
-    # LLM (OpenCode Go)
+    # LLM provider selection & Google GenAI (native)
+    llm_provider: Literal["google", "openai_compat"] = "google"
+    google_api_key: SecretStr = Field(default=SecretStr(""))
+    google_base_url: str = "https://generativelanguage.googleapis.com"
+    google_models_url: str = ""
+    google_model: str = "gemini-2.5-flash"
+
+    # LLM (OpenAI-compatible / OpenCode Go)
     opencode_api_key: SecretStr = Field(default=SecretStr(""))
     opencode_base_url: str = "https://opencode.ai/inference/go/openai/v1"
     opencode_models_url: str = "https://opencode.ai/inference/go/v1/models"
@@ -80,6 +104,11 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_timeout_seconds: float = Field(default=60.0, ge=5.0)
     llm_max_iterations: int = Field(default=8, ge=2, le=20)
+
+    @field_validator("google_base_url", mode="before")
+    @classmethod
+    def _normalize_google_base_url(cls, value: object) -> str:
+        return normalize_google_base_url(value)
 
     @field_validator("timezone")
     @classmethod
@@ -109,19 +138,53 @@ class Settings(BaseSettings):
     def work_day_numbers(self) -> set[int]:
         return {int(p.strip()) for p in self.work_days.split(",") if p.strip()}
 
+    @property
+    def resolved_google_models_url(self) -> str:
+        """Return explicit GOOGLE_MODELS_URL or derive /v1beta/models from normalized base URL."""
+        explicit = self.google_models_url.strip()
+        if explicit:
+            return explicit
+        base = self.google_base_url.strip().rstrip("/")
+        return f"{base}/v1beta/models" if base else ""
+
+    @property
+    def active_llm_api_key(self) -> str:
+        """Return the raw API key string for the currently selected LLM provider."""
+        if self.llm_provider == "google":
+            return self.google_api_key.get_secret_value()
+        return self.opencode_api_key.get_secret_value()
+
     def validate_llm_credentials(self) -> None:
-        """Raise ValueError if OpenCode API key, model, or endpoints are missing or placeholder."""
-        api_key = self.opencode_api_key.get_secret_value().strip()
-        if not api_key or api_key.lower() in _PLACEHOLDER_API_KEYS:
-            raise ValueError(
-                "OPENCODE_API_KEY must be configured with a real key in .env or environment."
-            )
-        if not self.opencode_base_url.strip():
-            raise ValueError("OPENCODE_BASE_URL must not be empty.")
-        if not self.opencode_models_url.strip():
-            raise ValueError("OPENCODE_MODELS_URL must not be empty.")
-        if not self.opencode_model.strip():
-            raise ValueError("OPENCODE_MODEL must not be empty.")
+        """Raise ValueError if active LLM provider credentials, model, or URLs are invalid."""
+        if self.llm_provider == "google":
+            api_key = self.google_api_key.get_secret_value().strip()
+            if not api_key or api_key.lower() in _PLACEHOLDER_API_KEYS:
+                raise ValueError(
+                    "GOOGLE_API_KEY must be configured with a real key in .env or environment."
+                )
+            if not self.google_base_url.strip():
+                raise ValueError("GOOGLE_BASE_URL must not be empty.")
+            if not self.resolved_google_models_url.strip():
+                raise ValueError("GOOGLE_MODELS_URL or GOOGLE_BASE_URL must be configured.")
+            if not self.google_model.strip():
+                raise ValueError("GOOGLE_MODEL must not be empty.")
+            return
+
+        if self.llm_provider == "openai_compat":
+            api_key = self.opencode_api_key.get_secret_value().strip()
+            if not api_key or api_key.lower() in _PLACEHOLDER_API_KEYS:
+                raise ValueError(
+                    "OPENCODE_API_KEY must be configured with a real key in .env or environment."
+                )
+            if not self.opencode_base_url.strip():
+                raise ValueError("OPENCODE_BASE_URL must not be empty.")
+            if not self.opencode_models_url.strip():
+                raise ValueError("OPENCODE_MODELS_URL must not be empty.")
+            if not self.opencode_model.strip():
+                raise ValueError("OPENCODE_MODEL must not be empty.")
+            return
+
+        raise ValueError(f"Unsupported LLM_PROVIDER: {self.llm_provider!r}")
 
     def validate_gmail_credentials(self) -> None:
         """Raise ValueError if Gmail address or App Password are missing or placeholders."""
