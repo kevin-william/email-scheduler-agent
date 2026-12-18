@@ -24,18 +24,23 @@ from email_monitor.preflight import (
 )
 
 
+def _provider_label(settings: Settings) -> str:
+    return "Google GenAI" if settings.llm_provider == "google" else "OpenAI-Compatível"
+
+
 def _run_check_llm(settings: Settings) -> int:
+    provider_label = _provider_label(settings)
     try:
         catalog_count, selected, ping_msg = verify_llm_access(
             settings,
             llm_factory=build_chat_model,
         )
     except PreflightError as exc:
-        print(f"Falha na validação OpenCode Go: {exc}", file=sys.stderr)
+        print(f"Falha na validação {provider_label}: {exc}", file=sys.stderr)
         return 1
 
     print(
-        f"Catálogo OpenCode consultado ({catalog_count} modelos). "
+        f"Catálogo {provider_label} consultado ({catalog_count} modelos). "
         f"Modelo '{selected}' presente no catálogo: sim."
     )
     print(f"Tool call 'ping' validada com sucesso (message={ping_msg!r}).")
@@ -43,6 +48,7 @@ def _run_check_llm(settings: Settings) -> int:
 
 
 def _run_preflight(settings: Settings) -> int:
+    provider_label = _provider_label(settings)
     try:
         report = run_preflight(settings, llm_factory=build_chat_model)
     except PreflightError as exc:
@@ -51,7 +57,7 @@ def _run_preflight(settings: Settings) -> int:
 
     print(
         "Preflight aprovado: PostgreSQL OK | FastAPI OK | "
-        f"OpenCode Go ({report.llm_model}, {report.catalog_count} modelos) OK | "
+        f"{provider_label} ({report.llm_model}, {report.catalog_count} modelos) OK | "
         "Gmail IMAP/SMTP OK."
     )
     return 0
@@ -165,12 +171,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser(
         "preflight",
-        help="Validate real credentials and access to PostgreSQL, FastAPI, OpenCode Go, and Gmail",
+        help="Validate real credentials and access to PostgreSQL, FastAPI, configured LLM provider, and Gmail",
     )
 
     subparsers.add_parser(
         "check-llm",
-        help="Validate OpenCode Go model catalog membership and tool calling with a harmless ping tool",
+        help="Validate LLM provider model catalog membership and tool calling with a harmless ping tool",
     )
 
     run_once_parser = subparsers.add_parser(

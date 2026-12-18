@@ -1,4 +1,4 @@
-"""Unit tests for strict preflight and CLI commands (preflight, check-llm, run-once, watch)."""
+"""Unit tests for strict preflight and CLI commands (Google GenAI default)."""
 
 from __future__ import annotations
 
@@ -26,8 +26,10 @@ class _FakeCliModel(GenericFakeChatModel):
 def _configured_settings(**overrides) -> Settings:
     defaults = {
         "_env_file": None,
-        "opencode_api_key": "oc-test-key",
-        "opencode_model": "glm-5.3",
+        "llm_provider": "google",
+        "google_api_key": "google-test-key",
+        "google_base_url": "https://generativelanguage.googleapis.com",
+        "google_model": "gemini-2.5-flash",
         "gmail_address": "clinica@gmail.com",
         "gmail_app_password": "real-app-password",
         "action_mode": "draft",
@@ -49,7 +51,11 @@ def test_cli_check_llm_succeeds_when_catalog_and_ping_tool_call_are_valid(
 ) -> None:
     settings = _configured_settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(preflight, "fetch_opencode_models", lambda _s, **_kw: ["glm-5.3", "kimi-k2.5"])
+    monkeypatch.setattr(
+        preflight,
+        "fetch_llm_models",
+        lambda _s, **_kw: ["gemini-2.5-flash", "gemini-4-hydrogen"],
+    )
     llm = _FakeCliModel(
         messages=iter(
             [
@@ -65,7 +71,8 @@ def test_cli_check_llm_succeeds_when_catalog_and_ping_tool_call_are_valid(
     exit_code = cli.main(["check-llm"])
     out = capsys.readouterr().out
     assert exit_code == 0
-    assert "glm-5.3" in out
+    assert "Google GenAI" in out
+    assert "gemini-2.5-flash" in out
     assert "sim" in out
 
 
@@ -73,23 +80,23 @@ def test_cli_check_llm_fails_when_configured_model_is_missing_from_catalog(
     monkeypatch,
     capsys,
 ) -> None:
-    settings = _configured_settings(opencode_model="glm-5")
+    settings = _configured_settings(google_model="gemini-missing")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(preflight, "fetch_opencode_models", lambda _s, **_kw: ["glm-5.3"])
+    monkeypatch.setattr(preflight, "fetch_llm_models", lambda _s, **_kw: ["gemini-2.5-flash"])
 
     exit_code = cli.main(["check-llm"])
     err = capsys.readouterr().err
     assert exit_code == 1
-    assert "glm-5" in err
+    assert "gemini-missing" in err
 
 
 def test_cli_check_llm_fails_when_model_does_not_return_ping_tool_call(
     monkeypatch,
     capsys,
 ) -> None:
-    settings = _configured_settings(opencode_api_key="oc-secret-key")
+    settings = _configured_settings(google_api_key="google-secret-key")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(preflight, "fetch_opencode_models", lambda _s, **_kw: ["glm-5.3"])
+    monkeypatch.setattr(preflight, "fetch_llm_models", lambda _s, **_kw: ["gemini-2.5-flash"])
     llm = _FakeCliModel(messages=iter([AIMessage(content="ok")]))
     monkeypatch.setattr(cli, "build_chat_model", lambda _s: llm)
 
@@ -97,26 +104,28 @@ def test_cli_check_llm_fails_when_model_does_not_return_ping_tool_call(
     err = capsys.readouterr().err
     assert exit_code == 1
     assert "ping" in err
-    assert "oc-secret-key" not in err
+    assert "google-secret-key" not in err
 
 
 def test_cli_check_llm_fails_on_catalog_error_without_exposing_key(
     monkeypatch,
     capsys,
 ) -> None:
-    settings = _configured_settings(opencode_api_key="oc-secret-key")
+    settings = _configured_settings(google_api_key="google-secret-key")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
     def _fail_catalog(_s, **_kw):
-        raise LLMConfigurationError("Failed to list OpenCode models (HTTP 401): Unauthorized")
+        raise LLMConfigurationError(
+            "Failed to list Google models (HTTP 403): Forbidden for google-secret-key"
+        )
 
-    monkeypatch.setattr(preflight, "fetch_opencode_models", _fail_catalog)
+    monkeypatch.setattr(preflight, "fetch_llm_models", _fail_catalog)
 
     exit_code = cli.main(["check-llm"])
     err = capsys.readouterr().err
     assert exit_code == 1
-    assert "HTTP 401" in err
-    assert "oc-secret-key" not in err
+    assert "HTTP 403" in err
+    assert "google-secret-key" not in err
 
 
 def test_cli_preflight_fails_when_credentials_are_missing_or_placeholders(
@@ -125,7 +134,8 @@ def test_cli_preflight_fails_when_credentials_are_missing_or_placeholders(
 ) -> None:
     settings = Settings(
         _env_file=None,
-        opencode_api_key="",
+        llm_provider="google",
+        google_api_key="",
         gmail_address="seu.email@gmail.com",
         gmail_app_password="xxxx-xxxx-xxxx-xxxx",
     )
@@ -134,7 +144,7 @@ def test_cli_preflight_fails_when_credentials_are_missing_or_placeholders(
     exit_code = cli.main(["preflight"])
     err = capsys.readouterr().err
     assert exit_code == 1
-    assert "OPENCODE_API_KEY" in err
+    assert "GOOGLE_API_KEY" in err
 
 
 def test_cli_preflight_succeeds_when_all_dependencies_pass(
@@ -150,7 +160,8 @@ def test_cli_preflight_succeeds_when_all_dependencies_pass(
             database_ok=True,
             api_ok=True,
             llm_ok=True,
-            llm_model="glm-5.3",
+            llm_provider="google",
+            llm_model="gemini-2.5-flash",
             catalog_count=5,
             gmail_ok=True,
         ),
@@ -160,7 +171,8 @@ def test_cli_preflight_succeeds_when_all_dependencies_pass(
     out = capsys.readouterr().out
     assert exit_code == 0
     assert "Preflight aprovado" in out
-    assert "glm-5.3" in out
+    assert "Google GenAI" in out
+    assert "gemini-2.5-flash" in out
 
 
 def test_cli_run_once_aborts_when_preflight_fails(monkeypatch, capsys) -> None:
@@ -215,7 +227,8 @@ def test_cli_run_once_respects_limit_and_closes_http_client(monkeypatch, capsys)
             database_ok=True,
             api_ok=True,
             llm_ok=True,
-            llm_model="glm-5.3",
+            llm_provider="google",
+            llm_model="gemini-2.5-flash",
             catalog_count=1,
             gmail_ok=True,
         ),
@@ -296,7 +309,8 @@ def test_cli_watch_stops_gracefully_on_signal_after_current_batch_and_closes_htt
             database_ok=True,
             api_ok=True,
             llm_ok=True,
-            llm_model="glm-5.3",
+            llm_provider="google",
+            llm_model="gemini-2.5-flash",
             catalog_count=1,
             gmail_ok=True,
         ),
