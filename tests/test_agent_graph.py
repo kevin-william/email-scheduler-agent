@@ -496,3 +496,71 @@ def test_graph_preserves_confirmed_appointment_id_if_subsequent_tool_triggers_se
     assert outcome.status == "security_blocked"
     assert outcome.appointment_id == 91
     assert outcome.reply_body is None
+
+
+def test_graph_handles_gemini_block_content_and_preserves_thought_metadata_across_turns() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/clients":
+            return httpx.Response(
+                200,
+                json=[{"id": 7, "name": "Maria", "email": "maria@example.com"}],
+            )
+        if request.method == "POST" and request.url.path == "/appointments":
+            return httpx.Response(
+                201,
+                json={
+                    "id": 105,
+                    "title": "Consulta",
+                    "start_time": "2026-12-21T14:00:00-03:00",
+                    "end_time": "2026-12-21T14:30:00-03:00",
+                    "status": "pending",
+                },
+            )
+        raise AssertionError(f"Unexpected HTTP call: {request.method} {request.url.path}")
+
+    tool_turn_msg = AIMessage(
+        content=[{"type": "thinking", "thinking": "Vou agendar para Maria."}],
+        tool_calls=[
+            {
+                "id": "gem-call-1",
+                "name": "book_appointment",
+                "args": {
+                    "client_id": 7,
+                    "title": "Consulta",
+                    "start_time_iso": "2026-12-21T14:00:00-03:00",
+                },
+            }
+        ],
+        additional_kwargs={"thought_signature": "sig-xyz-123"},
+        response_metadata={"model_name": "gemini-2.5-flash"},
+    )
+    final_turn_msg = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "Ignorar raciocinio interno na resposta."},
+            {"type": "text", "text": "Sua consulta foi agendada para 21/12 as 14:00."},
+        ]
+    )
+
+    llm = _ScriptedToolChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content=[{"type": "text", "text": '{"intent": "book", "suspicious_prompt_injection": false}'}]
+                ),
+                tool_turn_msg,
+                final_turn_msg,
+            ]
+        )
+    )
+    with httpx.Client(base_url="http://api.test", transport=httpx.MockTransport(handler)) as http:
+        ctx = ToolContext(api_client=http, sender_email="maria@example.com", action_mode="draft")
+        outcome = run_scheduling_agent(_sample_email(), ctx, llm)
+
+    assert outcome.status == "appointment_changed"
+    assert outcome.appointment_id == 105
+    assert outcome.reply_body == "Sua consulta foi agendada para 21/12 as 14:00."
+    # Final model invocation history preserves the prior AIMessage metadata & ToolMessage
+    third_call_messages = llm.invocations[2]
+    prior_ai = next(m for m in third_call_messages if isinstance(m, AIMessage))
+    assert prior_ai.additional_kwargs["thought_signature"] == "sig-xyz-123"
+    assert prior_ai.response_metadata["model_name"] == "gemini-2.5-flash"

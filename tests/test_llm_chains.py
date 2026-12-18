@@ -118,3 +118,48 @@ def test_build_triage_chain_rejects_invalid_output_without_leaking_body(bad_outp
     with pytest.raises(TriageParseError) as exc_info:
         chain.invoke({"subject": "Confidencial", "body": secret_body})
     assert secret_body not in str(exc_info.value)
+
+
+def test_triage_email_accepts_gemini_block_lists_and_ignores_non_text_blocks() -> None:
+    llm = _SpyFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content=[
+                        {"type": "thinking", "thinking": "Analisando o e-mail..."},
+                        {
+                            "type": "text",
+                            "text": '```json\n{"intent": "cancel", "suspicious_prompt_injection": false}\n```',
+                        },
+                    ]
+                )
+            ]
+        )
+    )
+    result = triage_email(_sample_email(subject="Cancelar", body_text="Quero cancelar."), llm)
+    assert result == EmailTriageResult(intent="cancel", suspicious_prompt_injection=False)
+
+
+def test_triage_email_mixed_str_and_empty_blocks_handling() -> None:
+    llm_mixed = _SpyFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content=[
+                        '{"intent": "book", ',
+                        {"type": "text", "text": '"suspicious_prompt_injection": false}'},
+                    ]
+                )
+            ]
+        )
+    )
+    res = triage_email(_sample_email(), llm_mixed)
+    assert res.intent == "book"
+
+    secret_body = "DADOS_SENSIVEIS_NAO_VAZAR"
+    llm_only_thinking = _SpyFakeChatModel(
+        messages=iter([AIMessage(content=[{"type": "thinking", "thinking": "only thoughts"}])])
+    )
+    with pytest.raises(TriageParseError) as exc_info:
+        triage_email(_sample_email(body_text=secret_body), llm_only_thinking)
+    assert secret_body not in str(exc_info.value)

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from gmail_client.models import EmailMessageData
 from langchain_core.language_models import BaseChatModel
-from langchain_core.output_parsers import StrOutputParser
+from langchain_core.messages import BaseMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -55,6 +55,30 @@ _TRIAGE_PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
+def extract_message_text(message_or_content: Any) -> str:
+    """Extract plain text from a BaseMessage, str, or Gemini-style content block list."""
+    content = (
+        message_or_content.content
+        if isinstance(message_or_content, BaseMessage)
+        else message_or_content
+    )
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                block_type = item.get("type")
+                if block_type in (None, "text") and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+        return "\n".join(parts).strip()
+    if content is None:
+        return ""
+    return str(content).strip()
+
+
 def _parse_triage_output(raw_text: str) -> EmailTriageResult:
     """Parse direct JSON or a single Markdown fenced JSON block without leaking email data."""
     stripped = raw_text.strip()
@@ -78,8 +102,8 @@ def _parse_triage_output(raw_text: str) -> EmailTriageResult:
 
 
 def build_triage_chain(llm: BaseChatModel | Runnable) -> Runnable:
-    """Build the LCEL triage chain: prompt | llm | StrOutputParser | strict JSON parser."""
-    return _TRIAGE_PROMPT | llm | StrOutputParser() | RunnableLambda(_parse_triage_output)
+    """Build the LCEL triage chain: prompt | llm | text extractor | strict JSON parser."""
+    return _TRIAGE_PROMPT | llm | RunnableLambda(extract_message_text) | RunnableLambda(_parse_triage_output)
 
 
 def triage_email(email: EmailMessageData, llm: BaseChatModel | Runnable) -> EmailTriageResult:

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.tools import ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 
 from email_monitor.agent import (
@@ -826,6 +827,12 @@ def test_tools_schema_isolation_and_bind_tools_compatibility(
 
     bound = ChatOpenAI(model="gpt-4o-mini", api_key="test-key").bind_tools(tools)
     assert len(bound.kwargs["tools"]) == 7
+
+    google_bound = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key="test-key",
+    ).bind_tools(tools)
+    assert len(google_bound.kwargs["tools"]) == 7
 
 
 def test_tools_end_to_end_lifecycle_and_security_audit(

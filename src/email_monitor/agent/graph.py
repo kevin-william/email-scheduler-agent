@@ -15,7 +15,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, ValidationError
 
-from email_monitor.agent.chains import EmailTriageResult, TriageIntent, TriageParseError, triage_email
+from email_monitor.agent.chains import (
+    EmailTriageResult,
+    TriageIntent,
+    TriageParseError,
+    extract_message_text,
+    triage_email,
+)
 from email_monitor.agent.context import ToolContext
 from email_monitor.agent.security import PromptInjectionToolError, record_prompt_injection
 from email_monitor.agent.tools import UncertainScheduleToolError, build_scheduling_tools
@@ -108,19 +114,8 @@ class AgentGraphState(TypedDict, total=False):
 
 
 def _extract_message_text(message: AnyMessage) -> str:
-    """Extract plain text content from an AIMessage."""
-    content = message.content
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-        return "\n".join(parts).strip()
-    return str(content).strip()
+    """Extract plain text content from an AIMessage (string or structured Gemini blocks)."""
+    return extract_message_text(message)
 
 
 def _reply_contradicts_confirmation(reply_body: str, confirmed_operation: str | None) -> bool:
